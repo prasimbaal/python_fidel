@@ -1,4 +1,6 @@
 proxy_traffic.log
+*log
 strip.py
 socket_*
 next_S*
+__pycache__/logger_addon.cpython-314.pyc
