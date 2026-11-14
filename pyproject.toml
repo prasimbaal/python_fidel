@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sentinel-desk"
+version = "0.2.0"
+description = "Modular Windows process, binary and passive network inspection desktop"
+requires-python = ">=3.11"
+dependencies = ["psutil>=7.0,<8", "PyQt6>=6.8,<7", "scapy>=2.6,<3"]
+
+[project.scripts]
+sentinel-desk = "sentinel.__main__:main"
+
+[tool.setuptools]
+packages = ["sentinel", "sentinel.collectors", "sentinel.ui"]
+py-modules = ["proxy_common"]
+
+[tool.setuptools.package-data]
+sentinel = ["default_rules.json"]

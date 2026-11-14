@@ -1,0 +1,1 @@
+"""PyQt presentation adapter."""
