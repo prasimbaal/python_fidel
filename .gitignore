@@ -4,3 +4,10 @@ strip.py
 socket_*
 next_S*
 __pycache__/logger_addon.cpython-314.pyc
+__pycache__/
+.venv-sentinel/
+*.egg-info/
+.tmp/
+sentinel-report*.json
+build/
+dist/
