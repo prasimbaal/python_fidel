@@ -1,12 +1,26 @@
 # Python HTTP/HTTPS Proxies
 
+## Sentinel Desk companion app
+
+The separate **Sentinel Desk** program adds a modular PyQt6 Windows desktop for process/resource monitoring, suspicious-binary inspection, passive packet inspection, configurable detection rules, automatic Windows proxy configuration, trusted-domain exceptions, and local tenant profiles with persistent history. AI is deferred. See [BUILD_WINDOWS.md](BUILD_WINDOWS.md) for EXE compilation, offline/online operation and tenant use, and [SENTINEL.md](SENTINEL.md) for architecture and rule examples.
+
+```powershell
+python -m venv .venv-sentinel
+.\.venv-sentinel\Scripts\python.exe -m pip install -e .
+.\.venv-sentinel\Scripts\python.exe -m sentinel
+# Synthetic preview without running collectors:
+.\.venv-sentinel\Scripts\python.exe -m sentinel --demo
+```
+
+The existing proxy programs below continue to work independently with the standard library.
+
 Two command-line programs share the standard-library implementation in `proxy_common.py`:
 
 - `proxy_server.py`: interactive proxy, optional request/error file logging, default address `0.0.0.0:8888`.
 - `details_proxy.py`: HTTP request/response header and body previews, default address `127.0.0.1:8888`.
 - `proxy_common.py`: threaded listener, HTTP parsing and streaming, response framing, and bidirectional CONNECT tunnels.
-- `test_proxy.py`: local socket regression tests; no internet or extra packages required.
 - `logger_addon.py`: separate mitmproxy addon; neither proxy program uses it.
+- `tests/`: unittest suite for Sentinel collectors, rules, profiles, packaging, and UI.
 
 Python 3.7+ is required for the proxy programs. Other repository scripts are independent.
 
@@ -57,7 +71,7 @@ These are development proxies without authentication. LAN listening should be us
 ## Test
 
 ```powershell
-python -B -m unittest test_proxy -v
+python -B -m unittest discover -s tests -v
 ```
 
-Tests use local sockets and servers, including a tunnel idle test longer than the former ten-second limit. They do not change OS proxy settings or use external websites.
+The tests use local data and servers; they do not visit external websites or change the machine's Windows proxy settings. Packet-capture decoding and packaged-application checks do not require live capture privileges or a built executable.
