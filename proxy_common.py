@@ -3,12 +3,18 @@
 import http.client
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import math
 import select
 import socket
+import threading
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 HTTP_TIMEOUT = 60
+MAX_HTTP_TIMEOUT = 3600
+MAX_CONNECTIONS = 64
+MAX_CONFIGURED_CONNECTIONS = 1024
 BUFFER_SIZE = 16384
 MAX_LOG_BODY = 65536
 MAX_PENDING = 262144
@@ -115,7 +121,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
         super().setup()
 
     def log_message(self, format, *args):
-        self.server.event_log(f"{self.client_address}: {format % args}")
+        self.server.event_log(f"{self.client_address}: HTTP protocol diagnostic (details redacted)")
+
+    def log_request(self, code="-", size="-"):
+        self.server.event_log(f"{self.client_address}: HTTP response {code}")
 
     def __getattr__(self, name):
         # BaseHTTPRequestHandler dispatches do_METHOD; allow extension methods too.
@@ -195,7 +204,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def proxy_request(self):
         self.response_started = False
-        self.server.event_log(f"From {self.client_address}: {self.requestline}")
+        self.server.event_log(f"From {self.client_address}: {self.command} request")
         try:
             if self.command == "CONNECT":
                 self.connect_tunnel()
@@ -312,13 +321,56 @@ def handle_connection(client_sock, client_addr, event_log=print, detail_log=None
         client_sock.close()
 
 
-def create_server(host, port, event_log=print, detail_log=None, http_timeout=HTTP_TIMEOUT):
-    if not 0 <= port <= 65535:
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    def __init__(self, server_address, request_handler, max_connections):
+        self.connection_slots = threading.BoundedSemaphore(max_connections)
+        super().__init__(server_address, request_handler)
+
+    def process_request(self, request, client_address):
+        if not self.connection_slots.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Connection: close\r\nContent-Length: 0\r\n\r\n"
+                )
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.connection_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connection_slots.release()
+
+
+def create_server(host, port, event_log=print, detail_log=None, http_timeout=HTTP_TIMEOUT,
+                  max_connections=MAX_CONNECTIONS):
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError("Listen host must be a nonempty string")
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("Port must be between 0 and 65535")
-    server = ThreadingHTTPServer((host, port), ProxyHandler)
+    try:
+        timeout_value = float(http_timeout)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"HTTP timeout must be between 0 and {MAX_HTTP_TIMEOUT} seconds") from None
+    if (isinstance(http_timeout, bool) or not isinstance(http_timeout, (int, float))
+            or not math.isfinite(timeout_value) or not 0 < timeout_value <= MAX_HTTP_TIMEOUT):
+        raise ValueError(f"HTTP timeout must be between 0 and {MAX_HTTP_TIMEOUT} seconds")
+    if (isinstance(max_connections, bool) or not isinstance(max_connections, int)
+            or not 1 <= max_connections <= MAX_CONFIGURED_CONNECTIONS):
+        raise ValueError(f"Maximum connections must be between 1 and {MAX_CONFIGURED_CONNECTIONS}")
+    server = BoundedThreadingHTTPServer((host, port), ProxyHandler, max_connections)
     server.event_log = event_log
     server.detail_log = detail_log
-    server.http_timeout = http_timeout
+    server.http_timeout = timeout_value
     return server
 
 
@@ -329,6 +381,12 @@ def serve(host, port, event_log=print, detail_log=None):
         raise OSError(f"Cannot listen on {host}:{port}: {error}. Choose another port if it is already in use.") from error
     with server:
         event_log(f"Proxy listening on {host}:{server.server_port}")
+        try:
+            loopback = host.casefold() == "localhost" or ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            event_log("WARNING: This proxy is unauthenticated and reachable on a non-loopback interface.")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
