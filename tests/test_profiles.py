@@ -95,6 +95,26 @@ class ProxySettingsTests(unittest.TestCase):
         self.assertEqual(self.backend.state, self.original)
         self.assertFalse(self.backend.locked)
 
+    def test_invalid_recovery_journal_is_preserved_without_changing_settings(self):
+        invalid = {
+            "before": dict(flags="3", server="old", bypass="", pac=""),
+            "applied": dict(flags=3, server="new", bypass="", pac=""),
+        }
+        self.journal.write_text(json.dumps(invalid), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Invalid proxy flags"):
+            self.manager.recover()
+        self.assertEqual(self.backend.state, self.original)
+        self.assertTrue(self.journal.exists())
+        self.assertFalse(self.backend.locked)
+
+    def test_proxy_start_rejects_invalid_port_before_acquiring_settings(self):
+        for port in (0, 65536, True, "8890"):
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                self.manager.start(port=port)
+        self.assertEqual(self.backend.state, self.original)
+        self.assertFalse(self.backend.locked)
+        self.assertFalse(self.journal.exists())
+
     def test_restore_failure_preserves_journal_and_can_be_retried(self):
         self.manager.start()
         self.backend.fail_write = True
