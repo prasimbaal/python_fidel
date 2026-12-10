@@ -9,6 +9,14 @@
 
 These controls do not establish remote organizational authentication or isolation. A user who can access the same Windows account/database can access local profile data.
 
+## Organization Edition persistence controls (partially implemented)
+
+- `sentinel/server/database.py` rejects non-PostgreSQL server URLs; SQLite is allowed only through an explicit test-only option.
+- The initial Alembic migration enables and forces PostgreSQL RLS on organization-owned tables. Memberships have an additional self-membership read path, while writes still require the active organization scope.
+- Security events and central findings have composite organization/device foreign keys, preventing cross-organization device references at the database layer.
+- Audit rows have a database trigger rejecting update and delete operations. Application-role grants still need to exclude `TRUNCATE`.
+- `set_rls_context` requires an active transaction and uses transaction-local settings. It is not authentication: no request or service currently establishes the IDs from a verified principal.
+
 ## Organization Edition controls (planned)
 
 - Argon2id password hashing; never store or log plaintext passwords.
@@ -24,4 +32,4 @@ These controls do not establish remote organizational authentication or isolatio
 
 ## Deployment assumptions and open verification
 
-Production deployment needs secret-managed database credentials, a dedicated non-owner application DB role, TLS lifecycle, backups, log redaction, rate limiting, monitoring, and security review. Do not claim production readiness before testing PostgreSQL RLS with the actual application role, TLS deployment, token revocation, and cross-tenant access cases.
+Production deployment needs secret-managed database credentials, a dedicated non-owner application DB role, TLS lifecycle, backups, log redaction, rate limiting, monitoring, and security review. The schema migration was rendered offline only; it has not been applied or tested against PostgreSQL. Do not claim production readiness before testing RLS with the actual application role, verifying grants (including no `TRUNCATE`), TLS deployment, token revocation, and cross-tenant access cases. The global users table currently has no RLS; later authentication work must ensure ordinary request paths cannot expose password hashes.

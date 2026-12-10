@@ -17,9 +17,11 @@ flowchart LR
   F --> L[(Local SQLite tenant history)]
 ```
 
-## Planned Organization Edition
+## Organization Edition foundation (implemented; incomplete)
 
-The organizational backend is a separate optional service. Shared event models, collectors, rules, and correlation code remain reusable. The diagram shows intended trust boundaries; server components are **planned**, not implemented.
+The optional `sentinel.server` package now contains organization persistence models, PostgreSQL-only engine configuration, transaction-local RLS context setup, and an Alembic schema/RLS migration. These are a persistence foundation only: there is no HTTP API, authentication flow, authorization service, device enrollment, event ingestion, or desktop connection yet.
+
+The following diagram is the target trust boundary for later bundles, not a claim that those integrations already work.
 
 ```mermaid
 flowchart LR
@@ -38,8 +40,8 @@ flowchart LR
   ADMIN[Organization administrator] -->|HTTPS + user session| API
 ```
 
-Personal Edition continues without the planned outbox, server packages, or network account.
+Personal Edition continues without importing the optional server dependencies or requiring a network account.
 
 ## Decisions and status
 
-One organization is one tenant boundary; its organization ID is the canonical `organization_id`. The existing local SQLite `tenants` table remains a Personal Edition profile store and is not promoted into an authenticated server identity system. See [ADR-0001](../adr/ADR-0001-organizational-backend.md) and [the Phase 4 design record](../iteration-04-organizational-multitenancy.md).
+One organization is one tenant boundary; its organization ID is the canonical `organization_id`. The existing local SQLite `tenants` table remains a Personal Edition profile store and is not promoted into an authenticated server identity system. The server migration defines PostgreSQL RLS and same-organization device foreign keys, but these controls have not yet been exercised against a live PostgreSQL server. See [ADR-0001](../adr/ADR-0001-organizational-backend.md) and [the Phase 4 design record](../iteration-04-organizational-multitenancy.md).

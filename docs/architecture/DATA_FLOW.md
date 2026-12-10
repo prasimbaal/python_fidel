@@ -22,6 +22,16 @@ sequenceDiagram
 
 The local tenant ID is selected by the desktop and scopes local SQLite queries. It does not authenticate a remote user or protect a shared server.
 
+## Organization persistence foundation (implemented)
+
+The current server-side flow is limited to schema setup and scoped database transactions:
+
+1. Alembic loads `sentinel.server.models.Base` and creates the PostgreSQL organization schema.
+2. The initial migration enables and forces RLS on organization-owned tables and installs the audit mutation trigger.
+3. A caller must begin a SQLAlchemy transaction before `set_rls_context` records user and organization scope; PostgreSQL settings are transaction-local.
+
+This does not yet authenticate a caller or authorize that caller to choose those IDs. No route or service currently invokes the helper, so the server package is not ready to accept requests.
+
 ## Intended Organization flow (planned)
 
 1. An authenticated user requests an action. The service validates the opaque session and loads current memberships.

@@ -9,11 +9,25 @@ description = "Modular Windows process, binary and passive network inspection de
 requires-python = ">=3.11"
 dependencies = ["psutil>=7.0,<8", "PyQt6>=6.8,<7", "scapy>=2.6,<3"]
 
+[project.optional-dependencies]
+organization-server = [
+    "alembic>=1.14,<2",
+    "psycopg[binary]>=3.2,<4",
+    "sqlalchemy>=2.0,<3",
+]
+
 [project.scripts]
 sentinel-desk = "sentinel.__main__:main"
 
 [tool.setuptools]
-packages = ["sentinel", "sentinel.collectors", "sentinel.ui"]
+packages = [
+    "sentinel",
+    "sentinel.collectors",
+    "sentinel.ui",
+    "sentinel.server",
+    "sentinel.server.migrations",
+    "sentinel.server.migrations.versions",
+]
 py-modules = ["proxy_common", "proxy_logging"]
 
 [tool.setuptools.package-data]
