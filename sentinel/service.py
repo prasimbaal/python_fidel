@@ -1,6 +1,7 @@
 """Application orchestration independent of Qt; UI is only an adapter."""
 import ntpath
 from .config import Settings
+from .correlation import CorrelationService
 from .models import Observation
 from .rules import RuleEngine
 from .store import FindingStore
@@ -14,6 +15,7 @@ class InspectionService:
         self.store = FindingStore()
         self.exclusions = {ntpath.normcase(ntpath.normpath(p)) for p in settings.excluded_paths}
         self.repository, self.tenant_id = repository, tenant_id
+        self.correlation = CorrelationService(tenant_id)
         if repository is not None:
             if not tenant_id:
                 raise ValueError("Persistent inspection requires an explicit tenant ID")
@@ -34,12 +36,27 @@ class InspectionService:
     def ingest(self, observation: Observation):
         if self.is_excluded(observation):
             return
-        trusted = (self.settings.domain_exception_mode == "suppress" and observation.kind in {"packet", "proxy"}
-                   and any(domain_matches(observation.data.get(key, ""), self.settings.trusted_domains) for key in ("http_host", "dns_query")))
+        observation, context, correlation_updates = self.correlation.correlate(observation)
+        updated_by_key = {}
+        for update in correlation_updates:
+            for finding in self.store.apply_correlation_update(
+                    update.observation_id, update.observation, update.context):
+                updated_by_key[finding.key] = finding
+        trusted = (
+            self.settings.domain_exception_mode == "suppress"
+            and observation.kind in {"packet", "proxy"}
+            and any(domain_matches(observation.data.get(key, ""), self.settings.trusted_domains)
+                    for key in ("http_host", "dns_query"))
+        )
         findings = [] if trusted else self.engine.evaluate(observation)
+        for finding in findings:
+            finding.investigation = context
         self.store.record(observation, findings)
+        for finding in self.store.attach_investigation(context.process_identity, context):
+            updated_by_key[finding.key] = finding
         if self.repository:
-            for finding in findings:
+            updated_by_key.update({finding.key: finding for finding in findings})
+            for finding in updated_by_key.values():
                 self.repository.save_finding(self.tenant_id, finding)
 
     def is_excluded(self, observation: Observation) -> bool:

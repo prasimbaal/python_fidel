@@ -23,7 +23,7 @@ class RuleEngine:
             if rule["id"] in seen or rule["severity"] not in SEVERITIES:
                 raise ValueError(f"Duplicate ID or invalid severity: {rule['id']}")
             seen.add(rule["id"])
-            if rule["kind"] not in {"process", "binary", "packet", "proxy"}:
+            if rule["kind"] not in {"process", "binary", "packet", "proxy", "connection"}:
                 raise ValueError(f"Invalid observation kind: {rule['kind']}")
             if not isinstance(rule.get("enabled", True), bool):
                 raise ValueError("Rule enabled must be true or false")

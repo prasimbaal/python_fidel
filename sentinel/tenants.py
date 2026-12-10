@@ -6,7 +6,9 @@ from pathlib import Path
 import sqlite3
 import uuid
 from .config import Settings, data_directory
-from .models import Finding, Observation, utc_now
+from .models import (
+    EvidenceReference, Finding, InvestigationContext, Observation, utc_now,
+)
 
 
 class TenantRepository:
@@ -121,6 +123,14 @@ class TenantRepository:
         for row in reversed(rows):
             payload = json.loads(row["payload"])
             payload["observation"] = Observation(**payload["observation"])
+            investigation = payload.get("investigation")
+            if investigation is not None:
+                investigation = dict(investigation)
+                investigation["evidence"] = [
+                    EvidenceReference(**reference)
+                    for reference in investigation.get("evidence", [])
+                ]
+                payload["investigation"] = InvestigationContext(**investigation)
             result.append(Finding(**payload))
         return result
 

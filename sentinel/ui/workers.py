@@ -7,6 +7,7 @@ from ..collectors.packets import PacketCapture
 from ..collectors.proxy import ProxyCollector
 from ..collectors.binaries import BinaryInspector
 from ..windows_proxy import WindowsProxyManager
+from ..models import Observation
 
 
 class BinaryWorker(QThread):
@@ -140,7 +141,18 @@ class MonitorWorker(QThread):
                     rows = collector.collect()
                     self.processes.emit(rows)
                     self.observations.emit(rows)
-                    self.connections.emit(collector.connections())
+                    connections = collector.connections()
+                    self.connections.emit(connections)
+                    self.observations.emit([
+                        Observation(
+                            "connection",
+                            f"{row['protocol']}:{row['local_ip']}:{row['local_port']}"
+                            f"->{row['remote_ip']}:{row['remote_port']}",
+                            row,
+                            source="psutil.net_connections",
+                        )
+                        for row in connections
+                    ])
                     if collector.warnings:
                         self.status.emit(" ".join(collector.warnings))
                     next_sample = time.monotonic() + self.settings.interval_seconds

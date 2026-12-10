@@ -368,7 +368,29 @@ class MainWindow(QMainWindow):
     def show_finding(self):
         finding = self.selected_finding()
         if finding:
-            self.details.setPlainText(f"{finding.rule_id} · {finding.title}\n\n{finding.explanation}\n\nNext step: {finding.recommendation}\n\nFirst: {finding.first_seen}\nLast: {finding.last_seen}\n\nEvidence:\n{json.dumps(finding.observation.data, indent=2)}")
+            details = (
+                f"{finding.rule_id} · {finding.title}\n\n{finding.explanation}"
+                f"\n\nNext step: {finding.recommendation}\n\nFirst: {finding.first_seen}"
+                f"\nLast: {finding.last_seen}\n\nEvidence:\n"
+                f"{json.dumps(finding.observation.data, indent=2)}"
+            )
+            context = finding.investigation
+            if context:
+                details += (
+                    "\n\nInvestigation context"
+                    f"\nTenant: {context.tenant_id or 'Personal / local'}"
+                    f"\nProcess identity: {context.process_identity or 'Unavailable'}"
+                    f"\nCorrelation window: {context.window_seconds}s"
+                    f"\nAncestry: {' -> '.join(context.ancestry) or 'Unavailable'}"
+                    "\nRelated evidence:"
+                )
+                details += "".join(
+                    f"\n- {item.timestamp} | {item.source} | {item.kind} | "
+                    f"{item.relationship} | {item.subject}"
+                    + (f" | {json.dumps(item.summary, sort_keys=True)}" if item.summary else "")
+                    for item in context.evidence
+                )
+            self.details.setPlainText(details)
         else:
             self.details.clear()
 

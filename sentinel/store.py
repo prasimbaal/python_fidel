@@ -2,7 +2,7 @@
 from collections import OrderedDict, deque
 import json
 from pathlib import Path
-from .models import Finding, Observation, utc_now
+from .models import Finding, InvestigationContext, Observation, utc_now
 
 
 class FindingStore:
@@ -11,7 +11,7 @@ class FindingStore:
         self.findings = OrderedDict()
         self.observations = deque(maxlen=observation_limit)
         self.total_observations = 0
-        self.tenant = None
+        self.tenant: dict[str, str] | None = None
 
     def record(self, observation: Observation, findings: list[Finding]):
         self.total_observations += 1
@@ -25,6 +25,49 @@ class FindingStore:
             self.findings[finding.key] = finding
             while len(self.findings) > self.limit:
                 self.findings.popitem(last=False)
+
+    def attach_investigation(
+        self, process_identity: str | None, context: InvestigationContext
+    ):
+        if not process_identity or context.process_identity != process_identity:
+            return []
+        self._validate_context_tenant(context)
+        updated = []
+        evidence_ids = {reference.observation_id for reference in context.evidence}
+        for finding in self.findings.values():
+            if (finding.observation.data.get("process_identity") == process_identity
+                    and finding.observation.observation_id in evidence_ids):
+                finding.investigation = context
+                updated.append(finding)
+        return updated
+
+    def apply_correlation_update(
+        self, original_observation_id: str, observation: Observation,
+        context: InvestigationContext,
+    ):
+        self._validate_context_tenant(context)
+        self.observations = deque(
+            (observation if item.observation_id == original_observation_id else item
+             for item in self.observations),
+            maxlen=self.observations.maxlen,
+        )
+        updated = []
+        evidence_ids = {reference.observation_id for reference in context.evidence}
+        for finding in self.findings.values():
+            if finding.observation.observation_id == original_observation_id:
+                finding.observation = observation
+                finding.investigation = context
+                updated.append(finding)
+            elif (finding.observation.data.get("process_identity") == context.process_identity
+                  and finding.observation.observation_id in evidence_ids):
+                finding.investigation = context
+                updated.append(finding)
+        return updated
+
+    def _validate_context_tenant(self, context):
+        tenant_id = self.tenant["id"] if self.tenant else None
+        if context.tenant_id != tenant_id:
+            raise ValueError("Investigation context belongs to a different tenant")
 
     def export(self, filename: str):
         target = Path(filename)
