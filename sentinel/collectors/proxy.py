@@ -38,13 +38,15 @@ class ProxyCollector:
                 parsed = urlsplit("//" + self.path)
                 # The base handler still validates and establishes the tunnel.
                 callback(Observation("proxy", parsed.hostname or "unknown", dict(
-                    http=False, cleartext_auth=False, http_host=parsed.hostname or "", encrypted=True)))
+                    http=False, cleartext_auth=False, http_host=parsed.hostname or "", encrypted=True),
+                    source="sentinel.proxy"))
                 return super().connect_tunnel()
 
         def detail(direction, data, truncated):
             if direction.startswith("REQUEST"):
                 metadata = http_metadata(data)
-                callback(Observation("proxy", metadata.get("http_host") or "HTTP request", dict(metadata, encrypted=False)))
+                callback(Observation("proxy", metadata.get("http_host") or "HTTP request",
+                                     dict(metadata, encrypted=False), source="sentinel.proxy"))
         self.server = create_server("127.0.0.1", port, event_log=lambda _: None, detail_log=detail)
         self.server.RequestHandlerClass = ObservedHandler
         self.server.daemon_threads = True

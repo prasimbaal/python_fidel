@@ -4,7 +4,7 @@
 
 The separate **Sentinel Desk** program adds a modular PyQt6 Windows desktop for process/resource monitoring, suspicious-binary inspection, passive packet inspection, configurable detection rules, automatic Windows proxy configuration, trusted-domain exceptions, and local tenant profiles with persistent history. AI is deferred. See [BUILD_WINDOWS.md](BUILD_WINDOWS.md) for EXE compilation, offline/online operation and tenant use, and [SENTINEL.md](SENTINEL.md) for architecture and rule examples.
 
-Engineering findings and phase-by-phase implementation records are maintained in [Iteration 1: Baseline and repository assessment](docs/iteration-01-baseline.md) and [Iteration 2: Security stabilization](docs/iteration-02-security-stabilization.md). Each later implementation iteration should document its changes, validation, security/privacy implications, dependency or migration effects, and remaining limitations.
+Engineering findings and phase-by-phase implementation records are maintained in [Iteration 1: Baseline and repository assessment](docs/iteration-01-baseline.md), [Iteration 2: Security stabilization](docs/iteration-02-security-stabilization.md), and [Iteration 3: Core event architecture](docs/iteration-03-core-event-architecture.md). Each later implementation iteration should document its changes, validation, security/privacy implications, dependency or migration effects, and remaining limitations.
 
 ```powershell
 python -m venv .venv-sentinel

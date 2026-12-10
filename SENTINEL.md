@@ -15,7 +15,7 @@ python -m venv .venv-sentinel
 
 After setup, double-click **Sentinel Desk.cmd**. Alternatively run `./run_sentinel.ps1`, or `./run_sentinel.ps1 -Demo` for synthetic data without starting collectors. If your PowerShell policy prevents running scripts, use the Python command above. Installing the package also creates the `sentinel-desk` command in the environment's Scripts directory.
 
-1. Click **Start monitoring** for process inventory, CPU/memory rules and the connections table. CPU percentages are normalized to total machine capacity and warm up over the first two samples. The built-in CPU rule requires three consecutive high samples. Protected processes that could not be inspected are reported in the status bar.
+1. Click **Start monitoring** for process inventory, CPU/memory rules and the connections table. CPU percentages are normalized to total machine capacity and warm up over the first two samples. The built-in CPU rule requires three consecutive high samples. Protected processes that could not be inspected are reported in the status bar. Process identities include PID and creation time; a parent identity is recorded only when its PID and creation time can be verified and the parent predates the child.
 2. Processes with masquerading, encoded-shell or Office-child-shell flags automatically queue their executables for background binary inspection. Double-click any other process to inspect its executable, or use **Inspect & import → Inspect binary**. This reads and hashes the file and invokes Windows Authenticode verification without executing the binary. **Scan folder** checks up to 200 candidate files and 10,000 directory entries, skipping symlinks and junctions. File size is capped at 256 MiB. Cancellation takes effect between files; a signature operation has a 20-second timeout.
 3. Install [Npcap](https://npcap.com/#download) for live packet capture, as required by [Scapy on Windows](https://scapy.readthedocs.io/en/latest/installation.html). Use **List capture interfaces**, copy the interface ID to **Settings**, then start capture while host monitoring is running. Permissions depend on the Npcap installation; administrator access may be necessary. The UI reports driver, interface and capture failures. You can inspect PCAP/PCAPNG files without live capture privileges.
 4. Start the companion proxy on `127.0.0.1:8890`. Windows HTTP/HTTPS proxy configuration for the current user is enabled automatically; its prior settings are restored on stop. The proxy reuses `proxy_common.py` and checks HTTP credential metadata through the same rule engine. It records HTTPS CONNECT destinations, while TLS stays encrypted. Stopping monitoring also stops capture and the companion proxy. Applications that ignore Windows proxy settings can still require their own configuration. See the build guide for crash recovery and trusted-domain exceptions.
@@ -43,10 +43,10 @@ There is no external reputation feed bundled. Add your own trusted IP, domain or
 
 ```text
 sentinel/
-  models.py                Observation, Finding and AIReviewer contracts
+  models.py                Observation provenance, process identity, Finding and AIReviewer contracts
   config.py                validated per-user JSON settings
   collectors/
-    processes.py           psutil process/resource and socket inventory
+    processes.py           psutil inventory, parent identities and verified socket ownership
     binaries.py            bounded PE/hash/signature inspection with LRU cache
     packets.py             Scapy capture, decoder and streaming PCAP reader
     proxy.py               existing proxy adapter and metadata extraction

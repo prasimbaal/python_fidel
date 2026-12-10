@@ -2,7 +2,8 @@
 import ntpath
 import os
 import re
-from ..models import Observation
+import socket
+from ..models import Observation, ProcessIdentity
 
 SYSTEM_NAMES = {"svchost.exe", "lsass.exe", "csrss.exe", "services.exe", "wininit.exe", "winlogon.exe", "smss.exe"}
 SHELLS = {"powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe"}
@@ -25,6 +26,7 @@ class ProcessCollector:
         import psutil
         self.psutil = psutil
         self.samples = {}
+        self.process_ids_by_pid = {}
         self.warnings = []
 
     def collect(self) -> list[Observation]:
@@ -56,16 +58,30 @@ class ProcessCollector:
                     name = read(process.name, f"PID {pid}")
                     exe = read(process.exe, "")
                     command = " ".join(read(process.cmdline, []))[:8192]
+                    parent_pid = read(process.ppid, None)
                     parent = read(process.parent, None)
+                    parent_created = None
+                    parent_identity = None
+                    parent_name = ""
                     try:
-                        parent_name = parent.name().lower() if parent else ""
-                    except (psutil.Error, OSError):
-                        parent_name = ""
+                        if parent and parent.pid == parent_pid:
+                            observed_parent_created = parent.create_time()
+                            if observed_parent_created <= created:
+                                parent_created = observed_parent_created
+                                parent_identity = ProcessIdentity(
+                                    parent.pid, parent_created).key
+                                parent_name = parent.name().lower()
+                    except (psutil.Error, OSError, ValueError) as error:
+                        if parent is not None:
+                            access_limited = access_limited or isinstance(error, psutil.AccessDenied)
                     memory_info = read(process.memory_info, None)
                     memory = memory_info.rss if memory_info else 0
                 if access_limited:
                     denied += 1
-                data = dict(pid=pid, created=created, name=name, path=exe,
+                process_identity = ProcessIdentity(pid, created).key
+                data = dict(pid=pid, created=created, process_identity=process_identity,
+                            parent_pid=parent_pid, parent_created=parent_created,
+                            parent_process_identity=parent_identity, name=name, path=exe,
                             cpu_percent=round(cpu, 1), cpu_ready=previous is not None,
                             high_cpu_samples=streak, rss_mb=round(memory / 1048576, 1),
                             access_limited=access_limited, memory_known=memory_info is not None,
@@ -74,21 +90,68 @@ class ProcessCollector:
                             office_child_shell=parent_name in OFFICE and name.lower() in SHELLS,
                             **path_flags(name, exe))
                 # Command lines can contain passwords. Store only derived flags.
-                rows.append(Observation("process", f"{pid}:{created}", data))
+                rows.append(Observation("process", process_identity, data,
+                                        source="psutil.process_iter"))
             except psutil.AccessDenied:
                 denied += 1
             except (psutil.NoSuchProcess, psutil.ZombieProcess, OSError):
                 continue
         self.samples = {key: value for key, value in self.samples.items() if key in live}
+        candidates = {}
+        for observation in rows:
+            candidates.setdefault(observation.data["pid"], set()).add(
+                observation.data["process_identity"])
+        self.process_ids_by_pid = {
+            pid: next(iter(identities))
+            for pid, identities in candidates.items() if len(identities) == 1
+        }
         self.warnings = [f"{denied} protected processes could not be fully inspected."] if denied else []
         return rows
 
     def connections(self) -> list[dict]:
         try:
-            return [dict(pid=c.pid, protocol="TCP" if c.type == 1 else "UDP", status=c.status,
-                         local_ip=c.laddr.ip, local_port=c.laddr.port,
-                         remote_ip=c.raddr.ip if c.raddr else "", remote_port=c.raddr.port if c.raddr else 0)
-                    for c in self.psutil.net_connections(kind="inet") if c.laddr]
-        except self.psutil.AccessDenied:
+            rows = []
+            verified_identities = {}
+            ownership_denied = False
+            for connection in self.psutil.net_connections(kind="inet"):
+                if not connection.laddr:
+                    continue
+                connection_pid = connection.pid
+                process_identity = (
+                    self.process_ids_by_pid.get(connection_pid)
+                    if connection_pid is not None else None
+                )
+                if process_identity and connection_pid is not None \
+                        and connection_pid not in verified_identities:
+                    try:
+                        current = self.psutil.Process(connection_pid)
+                        actual_identity = ProcessIdentity(
+                            connection_pid, current.create_time()).key
+                        verified_identities[connection_pid] = (
+                            process_identity if actual_identity == process_identity else None
+                        )
+                    except self.psutil.AccessDenied:
+                        ownership_denied = True
+                        verified_identities[connection_pid] = None
+                    except (self.psutil.NoSuchProcess, self.psutil.ZombieProcess,
+                            OSError, ValueError):
+                        verified_identities[connection_pid] = None
+                process_identity = verified_identities.get(connection_pid)
+                rows.append(dict(
+                    pid=connection_pid,
+                    process_identity=process_identity,
+                    attribution_source="psutil.net_connections" if process_identity else None,
+                    protocol="TCP" if connection.type == socket.SOCK_STREAM else "UDP",
+                    status=connection.status,
+                    local_ip=connection.laddr.ip, local_port=connection.laddr.port,
+                    remote_ip=connection.raddr.ip if connection.raddr else "",
+                    remote_port=connection.raddr.port if connection.raddr else 0,
+                ))
+            if ownership_denied:
+                self.warnings.append(
+                    "Connection ownership unavailable for protected processes."
+                )
+            return rows
+        except (self.psutil.AccessDenied, OSError):
             self.warnings.append("Connection ownership unavailable: access denied.")
             return []
