@@ -1,14 +1,14 @@
 """HTTP API for organization authentication and membership administration."""
-from datetime import datetime
+from datetime import datetime, timezone
 from ipaddress import ip_address
 import hashlib
 import os
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from sqlalchemy.orm import Session
 
@@ -22,17 +22,29 @@ from .auth import (
     revoke_session,
 )
 from .database import create_server_engine, create_session_factory
+from .devices import (
+    DevicePrincipal,
+    InvalidDeviceCredential,
+    authenticate_device_token,
+    ingest_device_events,
+    validate_event_data,
+)
 from .permissions import PermissionDenied
 from .services import (
+    InvalidDeviceEnrollment,
     InvalidInvitation,
     ResourceConflict,
     ResourceNotFound,
     ServiceError,
     accept_invitation,
     change_member_role,
+    consume_device_enrollment,
+    create_device_enrollment,
     get_my_organizations,
     invite_member,
+    list_devices,
     list_members,
+    revoke_device,
     revoke_member,
 )
 
@@ -69,6 +81,58 @@ class RoleChangeRequest(BaseModel):
     role: str = Field(min_length=1, max_length=16)
 
 
+class DeviceEnrollmentAcceptanceRequest(BaseModel):
+    token: str = Field(min_length=32, max_length=128)
+    name: str = Field(min_length=1, max_length=160)
+    operating_system: str = Field(min_length=1, max_length=80)
+    application_version: str = Field(min_length=1, max_length=40)
+
+    @field_validator("name", "operating_system", "application_version")
+    @classmethod
+    def normalize_device_metadata(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized or any(ord(character) < 32 for character in normalized):
+            raise ValueError("Device metadata must contain printable text")
+        return normalized
+
+
+class DeviceEventRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    kind: Literal["process", "connection", "packet", "proxy", "binary"]
+    subject: str = Field(min_length=1, max_length=512)
+    source: str = Field(min_length=1, max_length=80)
+    observed_at: datetime
+    data: dict[str, Any]
+
+    @field_validator("subject", "source")
+    @classmethod
+    def normalize_event_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized or any(ord(character) < 32 for character in normalized):
+            raise ValueError("Event text must contain printable text")
+        return normalized
+
+    @field_validator("observed_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Event timestamp must include a timezone")
+        return value
+
+    @model_validator(mode="after")
+    def validate_safe_data(self):
+        validate_event_data(self.kind, self.data)
+        return self
+
+
+class DeviceEventBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    events: list[DeviceEventRequest] = Field(min_length=1, max_length=100)
+
+
 class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -81,6 +145,18 @@ class InvitationResponse(BaseModel):
     invitation_id: str
     token: str
     expires_at: datetime
+
+
+class DeviceEnrollmentResponse(BaseModel):
+    enrollment_id: str
+    token: str
+    expires_at: datetime
+
+
+class DeviceCredentialResponse(BaseModel):
+    device_id: str
+    organization_id: str
+    device_credential: str
 
 
 class BodyLimitMiddleware:
@@ -167,6 +243,25 @@ def create_app(session_factory=None) -> FastAPI:
     async def invitation_error_handler(_request: Request, _error: InvalidInvitation):
         return JSONResponse(status_code=400, content={"detail": "Invitation is invalid or expired"})
 
+    @app.exception_handler(InvalidDeviceEnrollment)
+    async def device_enrollment_error_handler(
+        _request: Request, _error: InvalidDeviceEnrollment
+    ):
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "Device enrollment or credential is invalid"},
+        )
+
+    @app.exception_handler(InvalidDeviceCredential)
+    async def device_credential_error_handler(
+        _request: Request, _error: InvalidDeviceCredential
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Device authentication required"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     @app.exception_handler(ServiceError)
     async def service_error_handler(_request: Request, _error: ServiceError):
         return JSONResponse(status_code=400, content={"detail": "Organization operation failed"})
@@ -204,6 +299,27 @@ def create_app(session_factory=None) -> FastAPI:
             raise HTTPException(
                 status_code=401,
                 detail="Authentication required",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return principal
+
+    def get_device_principal(
+        credentials: Annotated[
+            HTTPAuthorizationCredentials | None, Depends(bearer_scheme)
+        ],
+        session: Annotated[Session, Depends(get_session)],
+    ) -> DevicePrincipal:
+        if credentials is None or credentials.scheme.casefold() != "bearer":
+            raise HTTPException(
+                status_code=401,
+                detail="Device authentication required",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        principal = authenticate_device_token(session, credentials.credentials)
+        if principal is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Device authentication required",
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return principal
@@ -351,6 +467,109 @@ def create_app(session_factory=None) -> FastAPI:
     ):
         revoke_member(session, principal, organization_id, user_id)
         return Response(status_code=204)
+
+    @app.post(
+        "/v1/organizations/{organization_id}/devices/enrollments",
+        response_model=DeviceEnrollmentResponse,
+        status_code=201,
+    )
+    def create_device_enrollment_route(
+        organization_id: str,
+        principal: Annotated[Principal, Depends(get_principal)],
+        session: Annotated[Session, Depends(get_session)],
+    ):
+        enrollment = create_device_enrollment(
+            session, principal, organization_id
+        )
+        return {
+            "enrollment_id": enrollment.enrollment_id,
+            "token": enrollment.token,
+            "expires_at": enrollment.expires_at,
+        }
+
+    @app.post(
+        "/v1/devices/enroll",
+        response_model=DeviceCredentialResponse,
+        status_code=201,
+    )
+    def accept_device_enrollment(
+        payload: DeviceEnrollmentAcceptanceRequest,
+        session: Annotated[Session, Depends(get_session)],
+    ):
+        device = consume_device_enrollment(
+            session,
+            payload.token,
+            name=payload.name,
+            operating_system=payload.operating_system,
+            application_version=payload.application_version,
+        )
+        return {
+            "device_id": device.device_id,
+            "organization_id": device.organization_id,
+            "device_credential": device.credential,
+        }
+
+    @app.get("/v1/organizations/{organization_id}/devices")
+    def get_devices(
+        organization_id: str,
+        principal: Annotated[Principal, Depends(get_principal)],
+        session: Annotated[Session, Depends(get_session)],
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0, le=1_000_000),
+    ):
+        return [
+            {
+                "device_id": device.device_id,
+                "name": device.name,
+                "operating_system": device.operating_system,
+                "application_version": device.application_version,
+                "status": device.status,
+                "created_at": device.created_at,
+                "last_seen_at": device.last_seen_at,
+            }
+            for device in list_devices(
+                session,
+                principal,
+                organization_id,
+                limit=limit,
+                offset=offset,
+            )
+        ]
+
+    @app.delete(
+        "/v1/organizations/{organization_id}/devices/{device_id}",
+        status_code=204,
+    )
+    def delete_device(
+        organization_id: str,
+        device_id: str,
+        principal: Annotated[Principal, Depends(get_principal)],
+        session: Annotated[Session, Depends(get_session)],
+    ):
+        revoke_device(session, principal, organization_id, device_id)
+        return Response(status_code=204)
+
+    @app.post("/v1/devices/heartbeat")
+    def device_heartbeat(
+        principal: Annotated[DevicePrincipal, Depends(get_device_principal)],
+    ):
+        return {
+            "device_id": principal.device_id,
+            "server_time": datetime.now(timezone.utc),
+        }
+
+    @app.post("/v1/devices/events", status_code=202)
+    def ingest_events(
+        payload: DeviceEventBatch,
+        principal: Annotated[DevicePrincipal, Depends(get_device_principal)],
+        session: Annotated[Session, Depends(get_session)],
+    ):
+        result = ingest_device_events(
+            session,
+            principal,
+            [event.model_dump() for event in payload.events],
+        )
+        return {"accepted": result.accepted, "duplicates": result.duplicates}
 
     return app
 

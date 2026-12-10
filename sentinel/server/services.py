@@ -16,12 +16,15 @@ from .auth import (
     verify_password,
 )
 from .database import (
+    set_device_enrollment_lookup_context,
     set_invitation_lookup_context,
     set_login_lookup_context,
     set_rls_context,
 )
 from .models import (
     AuditEvent,
+    Device,
+    DeviceEnrollment,
     Invitation,
     Membership,
     Organization,
@@ -32,6 +35,7 @@ from .models import (
 from .permissions import PermissionDenied, require_permission
 
 INVITATION_LIFETIME = timedelta(days=1)
+DEVICE_ENROLLMENT_LIFETIME = timedelta(minutes=30)
 MEMBER_ROLES = frozenset({"admin", "analyst", "operator", "auditor", "user"})
 
 
@@ -48,6 +52,10 @@ class ResourceConflict(ServiceError):
 
 
 class InvalidInvitation(ServiceError):
+    pass
+
+
+class InvalidDeviceEnrollment(ServiceError):
     pass
 
 
@@ -71,6 +79,31 @@ class MemberSummary:
     role: str
     status: str
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class DeviceEnrollmentResult:
+    enrollment_id: str
+    token: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class DeviceCredentialResult:
+    device_id: str
+    organization_id: str
+    credential: str
+
+
+@dataclass(frozen=True)
+class DeviceSummary:
+    device_id: str
+    name: str
+    operating_system: str
+    application_version: str
+    status: str
+    created_at: datetime
+    last_seen_at: datetime | None
 
 
 def create_initial_owner(
@@ -302,6 +335,194 @@ def accept_invitation(
     return issue_session(session, user, now=current_time)
 
 
+def create_device_enrollment(
+    session: Session,
+    principal: Principal,
+    organization_id: str,
+    *,
+    now: datetime | None = None,
+) -> DeviceEnrollmentResult:
+    _require_organization(
+        session,
+        principal,
+        organization_id,
+        permission="devices.manage",
+        lock=True,
+    )
+    current_time = _as_utc(now) if now else utc_now()
+    token = secrets.token_urlsafe(32)
+    enrollment = DeviceEnrollment(
+        id=new_id(),
+        organization_id=organization_id,
+        token_hash=hash_token(token),
+        created_by=principal.user_id,
+        created_at=current_time,
+        expires_at=current_time + DEVICE_ENROLLMENT_LIFETIME,
+    )
+    session.add(enrollment)
+    _write_audit(
+        session,
+        organization_id=organization_id,
+        actor_user_id=principal.user_id,
+        action="device.enrollment.create",
+        target_type="device_enrollment",
+        target_id=enrollment.id,
+        detail={},
+        now=current_time,
+    )
+    return DeviceEnrollmentResult(enrollment.id, token, enrollment.expires_at)
+
+
+def consume_device_enrollment(
+    session: Session,
+    token: str,
+    *,
+    name: str,
+    operating_system: str,
+    application_version: str,
+    now: datetime | None = None,
+) -> DeviceCredentialResult:
+    if not token or len(token) > 128:
+        raise InvalidDeviceEnrollment("Device enrollment is invalid or expired")
+    name = _required_text(name, "Device name", 160)
+    operating_system = _required_text(operating_system, "Operating system", 80)
+    application_version = _required_text(
+        application_version, "Application version", 40
+    )
+    current_time = _as_utc(now) if now else utc_now()
+    token_hash = hash_token(token)
+    set_device_enrollment_lookup_context(session, token_hash)
+    enrollment = session.scalar(
+        select(DeviceEnrollment)
+        .where(DeviceEnrollment.token_hash == token_hash)
+        .with_for_update()
+    )
+    if (
+        enrollment is None
+        or enrollment.consumed_at is not None
+        or enrollment.revoked_at is not None
+        or _as_utc(enrollment.expires_at) <= current_time
+    ):
+        raise InvalidDeviceEnrollment("Device enrollment is invalid or expired")
+
+    set_rls_context(
+        session, user_id=None, organization_id=enrollment.organization_id
+    )
+    organization = session.scalar(
+        select(Organization)
+        .where(Organization.id == enrollment.organization_id)
+        .with_for_update(read=True)
+    )
+    if organization is None or organization.status != "active":
+        raise InvalidDeviceEnrollment("Device enrollment is invalid or expired")
+
+    credential = secrets.token_urlsafe(32)
+    device = Device(
+        id=new_id(),
+        organization_id=enrollment.organization_id,
+        name=name,
+        operating_system=operating_system,
+        application_version=application_version,
+        status="active",
+        credential_hash=hash_token(credential),
+        created_at=current_time,
+    )
+    enrollment.consumed_at = current_time
+    session.add(device)
+    session.flush()
+    _write_audit(
+        session,
+        organization_id=enrollment.organization_id,
+        actor_user_id=enrollment.created_by,
+        action="device.enroll",
+        target_type="device",
+        target_id=device.id,
+        detail={},
+        now=current_time,
+    )
+    return DeviceCredentialResult(
+        device.id, enrollment.organization_id, credential
+    )
+
+
+def list_devices(
+    session: Session,
+    principal: Principal,
+    organization_id: str,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[DeviceSummary]:
+    if not 1 <= limit <= 500 or not 0 <= offset <= 1_000_000:
+        raise ValueError("Invalid device page")
+    _require_organization(
+        session, principal, organization_id, permission="devices.manage"
+    )
+    devices = session.scalars(
+        select(Device)
+        .where(Device.organization_id == organization_id)
+        .order_by(Device.name, Device.id)
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return [
+        DeviceSummary(
+            device.id,
+            device.name,
+            device.operating_system,
+            device.application_version,
+            device.status,
+            device.created_at,
+            device.last_seen_at,
+        )
+        for device in devices
+    ]
+
+
+def revoke_device(
+    session: Session,
+    principal: Principal,
+    organization_id: str,
+    device_id: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    _require_organization(
+        session,
+        principal,
+        organization_id,
+        permission="devices.manage",
+        lock=True,
+    )
+    device = session.scalar(
+        select(Device)
+        .where(
+            Device.id == device_id,
+            Device.organization_id == organization_id,
+        )
+        .with_for_update()
+    )
+    if device is None:
+        raise ResourceNotFound("Device not found")
+    if device.status == "revoked":
+        return
+    if device.status != "active":
+        raise ResourceConflict("Device cannot be revoked from its current state")
+    current_time = _as_utc(now) if now else utc_now()
+    device.status = "revoked"
+    device.revoked_at = current_time
+    _write_audit(
+        session,
+        organization_id=organization_id,
+        actor_user_id=principal.user_id,
+        action="device.revoke",
+        target_type="device",
+        target_id=device.id,
+        detail={},
+        now=current_time,
+    )
+
+
 def list_members(
     session: Session,
     principal: Principal,
@@ -428,7 +649,7 @@ def _require_organization(
             Membership.user_id == principal.user_id,
             Membership.status == "active",
         )
-        .with_for_update()
+        .with_for_update(read=True)
     )
     if membership is None:
         raise ResourceNotFound("Organization not found")
@@ -440,7 +661,7 @@ def _require_organization(
         Organization.id == organization_id
     )
     if lock:
-        organization_statement = organization_statement.with_for_update()
+        organization_statement = organization_statement.with_for_update(read=True)
     organization = session.scalar(organization_statement)
     if organization is None or organization.status != "active":
         raise ResourceNotFound("Organization not found")
@@ -522,3 +743,16 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=utc_now().tzinfo)
     return value.astimezone(utc_now().tzinfo)
+
+
+def _required_text(value: str, label: str, maximum: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be text")
+    normalized = value.strip()
+    if (
+        not normalized
+        or len(normalized) > maximum
+        or any(ord(character) < 32 for character in normalized)
+    ):
+        raise ValueError(f"{label} must contain 1 to {maximum} printable characters")
+    return normalized

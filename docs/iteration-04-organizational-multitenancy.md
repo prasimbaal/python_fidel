@@ -1,8 +1,8 @@
 # Iteration 4: Phase 4 organizational multi-tenancy
 
-**Status:** Design, persistence, authentication, and membership/RBAC bundles implemented; Phase 4 remains in progress
+**Status:** Design, persistence, authentication/RBAC, and server-side device enrollment/ingestion bundles implemented; Phase 4 remains in progress
 **Current branch:** `feature/phase4-organizational-tenancy`
-**Database changes:** PostgreSQL revisions 0001-0002 defined; not applied to a database. Personal SQLite is unchanged.
+**Database changes:** PostgreSQL revisions 0001-0003 defined; not applied to a database. Personal SQLite is unchanged.
 **Dependencies added:** Optional SQLAlchemy, Alembic, Psycopg, FastAPI, Uvicorn, and Argon2 server extra; desktop dependencies unchanged.
 
 ## Existing architecture reviewed
@@ -26,8 +26,8 @@ Before the persistence foundation, `sentinel/tenants.py` was only a local SQLite
 
 1. **Persistence foundation — implemented in this iteration.** Organizational schema, migration foundation, membership/role model, and tenant-scoped database context.
 2. **Authentication/RBAC — implemented in this iteration.** Session lifecycle, invitations, service-level role enforcement, owner protections, and audit records.
-3. One-time device enrollment, revocable device identity, bounded/idempotent ingestion, and offline-safe local queue.
-4. Optional desktop organization integration, end-to-end security tests, deployment/run documentation, and final architecture updates.
+3. **Server device enrollment and ingestion — implemented in this iteration.** Separate device credentials, enrollment/revocation, heartbeat, bounded allowlisted event batches, and idempotent persistence.
+4. Durable endpoint-local outbox, optional desktop organization integration, PostgreSQL end-to-end security tests, deployment/run documentation, and final architecture updates.
 
 Each bundle must be independently tested and committed with directly related documentation. The initial design-only commit added no runtime code, migration, or dependency; the current persistence implementation and its incomplete status are recorded below. PostgreSQL RLS and production TLS behavior remain unverified until integration tests run against a real PostgreSQL service and TLS deployment.
 
@@ -42,6 +42,7 @@ Each bundle must be independently tested and committed with directly related doc
 - `docs/system-design/API_DESIGN.md` — planned API boundaries and authentication contracts.
 - `docs/system-design/AI_DESIGN.md` — current deferred AI status and privacy boundary.
 - `docs/adr/ADR-0001-organizational-backend.md` — backend, persistence, and tenant-boundary decision.
+- `docs/adr/ADR-0002-device-enrollment-ingestion.md` — separate device identity, bounded event ingestion, and retry semantics.
 
 ## Persistence foundation implementation status
 
@@ -61,9 +62,9 @@ The persistence foundation introduced in the first bundle is recorded above. The
 - Migration 0002 adds lookup RLS policies and the login-throttle table. The user API does not expose other members' emails or stored password hashes.
 - SQLite service/API tests for authentication, token revocation, invitations, role denial, owner protection, request-size limits, and TLS bind policy.
 
-The authentication/API suite passes (7 tests), the schema suite passes (6 tests), the full regression suite passes (85 tests), and offline rendering of Alembic revisions 0001-0002 succeeds. A regression test verifies both revisions reject destructive downgrades. Pylance reports no diagnostics in the changed service, API, or test files. No live PostgreSQL migration or RLS integration test has been run. Device enrollment, ingestion, retry/outbox, and GUI integration are not implemented. This is not Phase 4 completion or production readiness.
+The authentication/device API suite passes (10 tests), the schema suite passes (6 tests), and the full regression suite passes (88 tests). Offline rendering of Alembic revisions 0001-0003 succeeds; a regression test verifies all three revisions reject destructive downgrades. Pylance reports no diagnostics in the changed Python source and test files. No live PostgreSQL migration or RLS integration test has been run. The durable local outbox and desktop integration are not implemented. This is not Phase 4 completion or production readiness.
 
-The schema foundation and auth/RBAC implementation are separate tested bundles. The next bundle should implement device enrollment/ingestion and offline-safe event delivery.
+The schema foundation, auth/RBAC, and server device API are separate bundles. The next bundle should implement the durable endpoint-local outbox and optional desktop synchronization without changing Personal Edition defaults.
 
 ## Files changed in the persistence foundation bundle
 
@@ -90,3 +91,12 @@ The schema foundation and auth/RBAC implementation are separate tested bundles. 
 - `sentinel/server/models.py`, `sentinel/server/migrations/versions/0002_auth_lookup_context.py` — login-throttle persistence and authentication-related RLS.
 - `tests/test_server_auth.py`, `tests/test_server_schema.py` — focused auth, invitation, owner, API, RLS-context, schema, and non-destructive migration tests.
 - API, architecture, security, database, tenancy, ADR, and iteration documentation — actual route/security status and operating instructions.
+
+## Files changed in the device-enrollment and ingestion bundle
+
+- `sentinel/server/services.py` — user-authorized enrollment issuance, one-time consumption, device listing/revocation, and audit events.
+- `sentinel/server/devices.py` — independent device-token authentication, heartbeat timestamps, strict per-kind event allowlists, payload bounds, and idempotent event insertion.
+- `sentinel/server/api.py` — enrollment, device management, heartbeat, and event batch routes with separate user/device principals.
+- `sentinel/server/database.py`, `sentinel/server/migrations/versions/0003_device_lookup_context.py` — transaction-local exact-token RLS lookup contexts; no tables or existing records are changed.
+- `tests/test_server_auth.py`, `tests/test_server_schema.py` — token hashing, authorization, expiry, revocation, event idempotency/privacy/size, and forward-only migration coverage.
+- `docs/adr/ADR-0002-device-enrollment-ingestion.md` and the architecture/API/database/security/tenancy documents — implemented device flow, trust boundaries, limits, and remaining offline-client work.

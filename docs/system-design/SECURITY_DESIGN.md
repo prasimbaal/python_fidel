@@ -28,11 +28,13 @@ These controls do not establish remote organizational authentication or isolatio
 - User/session/invitation lookup contexts are transaction-local and narrowed to an exact user email or token hash. Normal app startup refuses a PostgreSQL role with `BYPASSRLS`; initial-owner bootstrap uses a distinct connection that must have `BYPASSRLS`.
 - API request bodies are limited to 1 MiB. `python -m sentinel.server` binds to `127.0.0.1` by default; a non-loopback bind requires both TLS certificate and private key. No forwarded-protocol or forwarded-address header is trusted.
 - Privileged membership/bootstrap operations append audit rows without credential material. Audit row updates/deletes are blocked by a database trigger.
+- Device enrollment tokens expire after 30 minutes and are single-use; device credentials are independent, revocable, opaque bearers stored only as SHA-256 hashes. Device identity lookup is limited to the exact credential hash, and organization ownership comes from the device row.
+- Device batches are limited to 100 events and payloads to 8 KiB per event. Per-kind scalar allowlists reject unknown fields, including command-line arguments; a `(device_id, event_id)` unique key prevents duplicate persistence.
 - Personal dependencies and behavior remain independent of the optional server extra.
 
 ## Organization Edition controls (planned)
 
-- Device enrollment, distinct revocable device credentials, heartbeat, bounded/idempotent ingestion, and an offline local outbox.
+- Durable endpoint-local outbox, retry/backoff, retention limits, and desktop enrollment/synchronization UI.
 - Administrative application-role grants, rate-limit deployment guidance, PostgreSQL integration tests, and TLS deployment verification.
 
 ## Deployment assumptions and open verification

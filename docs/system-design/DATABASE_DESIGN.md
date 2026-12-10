@@ -6,7 +6,7 @@
 
 ## Organization Edition database foundation (implemented; incomplete)
 
-`sentinel/server/models.py` defines the organization ORM schema; `0001_organizational_schema.py` and `0002_auth_lookup_context.py` define the initial PostgreSQL revisions. The migrations have been rendered offline to SQL, but have not been applied to a live PostgreSQL instance. The optional `organization-server` extra contains SQLAlchemy, Alembic, Psycopg, FastAPI, Uvicorn, and Argon2.
+`sentinel/server/models.py` defines the organization ORM schema; revisions 0001-0003 define the PostgreSQL schema and exact authentication lookup policies. The migrations have been rendered offline to SQL, but have not been applied to a live PostgreSQL instance. The optional `organization-server` extra contains SQLAlchemy, Alembic, Psycopg, FastAPI, Uvicorn, and Argon2.
 
 Initial tables:
 
@@ -23,7 +23,7 @@ Initial tables:
 - `audit_events`: organization, actor, action, target, result, timestamp and request correlation ID; append-only.
 - `organization_policies`: organization, version, validated policy JSON and effective timestamps.
 
-`organization_id` is the tenant boundary. A separate server-side `tenants` table is intentionally omitted to avoid duplicating the organization identity.
+`organization_id` is the tenant boundary. A separate server-side `tenants` table is intentionally omitted to avoid duplicating the organization identity. Revision 0003 adds SELECT-only RLS lookup policies for exact device enrollment-token and device-credential hashes; organization writes still require the transaction-local organization scope.
 
 ## Isolation, indexes, and migration policy
 
@@ -31,4 +31,4 @@ Every organization-owned row has an `organization_id` and foreign key. `security
 
 Organization-owned records use restrictive foreign keys rather than cascade deletion; membership, device, user, and organization lifecycle should be represented by status/revocation. The audit trigger rejects row updates and deletes. It does not by itself protect against privileged `TRUNCATE`, so production grants must deny that operation to the application role. Organization migrations are forward-only and reject downgrade attempts to avoid dropping data. Migrations must preserve all existing local SQLite records; the server database is separate and does not auto-import personal data. Backups and restore procedures must include schema/version checks. Use forward-compatible expand/contract migrations for future changes.
 
-The API/service layer now implements user authentication, membership RBAC, invitation handling, last-owner protections, and a 1 MiB request-body cap. Device ingestion limits, PostgreSQL integration tests, and application-role GRANT provisioning remain outstanding.
+The API/service layer implements user authentication, membership RBAC, invitation handling, device enrollment/revocation, heartbeat, and bounded/idempotent event ingestion, with a 1 MiB request-body cap. Personal SQLite is unchanged. A durable local outbox, PostgreSQL integration tests, and application-role GRANT provisioning remain outstanding.

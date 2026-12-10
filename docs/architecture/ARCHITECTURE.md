@@ -19,7 +19,7 @@ flowchart LR
 
 ## Organization Edition backend (partially implemented)
 
-The optional `sentinel.server` package now contains organization persistence models, PostgreSQL-only engine configuration, transaction-local RLS context setup, an HTTP API, Argon2id authentication, opaque revocable sessions, invitation acceptance, role checks, owner protections, and an Alembic schema/RLS migration. It is not connected to the desktop and does not yet implement device enrollment, event ingestion, or synchronization.
+The optional `sentinel.server` package now contains organization persistence models, PostgreSQL-only engine configuration, transaction-local RLS context setup, an HTTP API, Argon2id user authentication, opaque revocable user/device credentials, membership roles, device enrollment/revocation, bounded event ingestion, and Alembic schema/RLS migrations. It is not connected to the desktop; local outbox and automatic synchronization are not implemented.
 
 The diagram distinguishes the implemented user/auth path from the future endpoint path.
 
@@ -28,19 +28,21 @@ flowchart LR
   subgraph Endpoint["Endpoint trust boundary"]
     UI[Sentinel Desk] --> C[Collectors]
     C --> S[Local InspectionService]
-    S -. planned .-> Q[(Bounded local outbox)]
+    S -. not connected .-> Q[(Planned bounded local outbox)]
   end
   Q -. planned HTTPS .-> API[FastAPI service]
   subgraph Server["Organization service boundary"]
     API --> AUTH[User authentication]
     AUTH --> APP[Membership and RBAC services]
+    API --> DEV[Device enrollment and event ingestion]
+    DEV --> APP
     APP --> DB[(PostgreSQL)]
     DB --> RLS[Organization-scoped RLS]
   end
   ADMIN[Organization administrator] -->|Bearer session; TLS for remote bind| API
 ```
 
-The user/authentication path is implemented as an optional API service. Device enrollment, endpoint outbox, remote ingestion, and Personal Edition integration remain planned. Personal Edition continues without importing the optional server dependencies or requiring a network account.
+The user and device API paths are implemented as an optional service. Device ingestion is available to enrolled clients, but this desktop does not yet create a local outbox or upload observations. Personal Edition continues without importing the optional server dependencies or requiring a network account.
 
 ## Decisions and status
 

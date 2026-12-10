@@ -48,6 +48,12 @@ def set_rls_context(
         text("SELECT set_config('app.invitation_token_hash', '', true)")
     )
     session.execute(text("SELECT set_config('app.login_email', '', true)"))
+    session.execute(
+        text("SELECT set_config('app.device_enrollment_token_hash', '', true)")
+    )
+    session.execute(
+        text("SELECT set_config('app.device_credential_hash', '', true)")
+    )
 
 
 def set_session_lookup_context(session: Session, token_hash: str) -> None:
@@ -60,6 +66,14 @@ def set_invitation_lookup_context(session: Session, token_hash: str) -> None:
 
 def set_login_lookup_context(session: Session, email: str) -> None:
     _set_lookup_context(session, "app.login_email", email)
+
+
+def set_device_enrollment_lookup_context(session: Session, token_hash: str) -> None:
+    _set_lookup_context(session, "app.device_enrollment_token_hash", token_hash)
+
+
+def set_device_credential_lookup_context(session: Session, token_hash: str) -> None:
+    _set_lookup_context(session, "app.device_credential_hash", token_hash)
 
 
 def clear_login_lookup_context(session: Session) -> None:
@@ -75,6 +89,8 @@ def _set_lookup_context(session: Session, setting: str, value: str) -> None:
         "app.session_token_hash",
         "app.invitation_token_hash",
         "app.login_email",
+        "app.device_enrollment_token_hash",
+        "app.device_credential_hash",
     }:
         raise ValueError("Unsupported lookup context")
     session.execute(

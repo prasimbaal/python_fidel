@@ -14,20 +14,30 @@ try:
         hash_token,
         revoke_session,
     )
+    from sentinel.server.devices import (
+        authenticate_device_token,
+        ingest_device_events,
+    )
     from sentinel.server.models import (
-        Base, Invitation, LoginAttempt, User, UserSession,
+        Base, Device, DeviceEnrollment, Invitation, LoginAttempt, SecurityEvent,
+        Organization, User, UserSession,
     )
     from sentinel.server.permissions import PermissionDenied
     from sentinel.server.services import (
         InvalidInvitation,
+        InvalidDeviceEnrollment,
         ResourceConflict,
         ResourceNotFound,
         accept_invitation,
         change_member_role,
+        consume_device_enrollment,
         create_initial_owner,
+        create_device_enrollment,
         get_my_organizations,
         invite_member,
+        list_devices,
         list_members,
+        revoke_device,
         revoke_member,
     )
     HAS_SERVER_DEPS = True
@@ -253,12 +263,192 @@ class OrganizationAuthTests(unittest.TestCase):
                     role="user",
                 )
 
+    def test_device_enrollment_credentials_and_event_ingestion_are_idempotent(self):
+        with self.session.begin():
+            enrollment = create_device_enrollment(
+                self.session,
+                self.owner_session.principal,
+                self.organization_id,
+            )
+        with self.session.begin():
+            stored_enrollment = self.session.get(
+                DeviceEnrollment, enrollment.enrollment_id
+            )
+            self.assertEqual(stored_enrollment.token_hash, hash_token(enrollment.token))
+            self.assertNotEqual(stored_enrollment.token_hash, enrollment.token)
+            device = consume_device_enrollment(
+                self.session,
+                enrollment.token,
+                name="Endpoint 01",
+                operating_system="Windows",
+                application_version="0.3.0",
+            )
+        with self.session.begin():
+            stored_device = self.session.get(Device, device.device_id)
+            self.assertEqual(
+                stored_device.credential_hash, hash_token(device.credential)
+            )
+            self.assertNotEqual(
+                stored_device.credential_hash, device.credential
+            )
+            principal = authenticate_device_token(
+                self.session, device.credential
+            )
+            self.assertEqual(principal.device_id, device.device_id)
+            event = {
+                "event_id": "a" * 64,
+                "kind": "proxy",
+                "subject": "example.test",
+                "source": "sentinel.proxy",
+                "observed_at": datetime.now(timezone.utc),
+                "data": {
+                    "http": True,
+                    "cleartext_auth": False,
+                    "http_host": "example.test",
+                    "encrypted": False,
+                },
+            }
+            result = ingest_device_events(self.session, principal, [event, event])
+            self.assertEqual(result.accepted, 1)
+            self.assertEqual(result.duplicates, 1)
+        with self.session.begin():
+            stored_events = self.session.scalars(
+                select(SecurityEvent).where(
+                    SecurityEvent.device_id == device.device_id
+                )
+            ).all()
+            self.assertEqual(len(stored_events), 1)
+            self.assertEqual(stored_events[0].payload["kind"], "proxy")
+            self.assertEqual(
+                stored_events[0].payload["data"]["http_host"], "example.test"
+            )
+            self.assertEqual(
+                len(list_devices(
+                    self.session,
+                    self.owner_session.principal,
+                    self.organization_id,
+                )),
+                1,
+            )
+            organization = self.session.get(Organization, self.organization_id)
+            organization.status = "suspended"
+        with self.session.begin():
+            self.assertIsNone(
+                authenticate_device_token(self.session, device.credential)
+            )
+        with self.session.begin():
+            organization = self.session.get(Organization, self.organization_id)
+            organization.status = "active"
+        with self.session.begin():
+            revoke_device(
+                self.session,
+                self.owner_session.principal,
+                self.organization_id,
+                device.device_id,
+            )
+        with self.session.begin():
+            self.assertIsNone(
+                authenticate_device_token(self.session, device.credential)
+            )
+        with self.assertRaises(InvalidDeviceEnrollment):
+            with self.session.begin():
+                consume_device_enrollment(
+                    self.session,
+                    enrollment.token,
+                    name="Endpoint 01",
+                    operating_system="Windows",
+                    application_version="0.3.0",
+                )
+
+    def test_device_enrollment_is_expiring_authorized_and_payload_privacy_bounded(self):
+        now = datetime.now(timezone.utc)
+        with self.session.begin():
+            enrollment = create_device_enrollment(
+                self.session,
+                self.owner_session.principal,
+                self.organization_id,
+                now=now,
+            )
+        with self.assertRaises(InvalidDeviceEnrollment):
+            with self.session.begin():
+                consume_device_enrollment(
+                    self.session,
+                    enrollment.token,
+                    name="Endpoint 01",
+                    operating_system="Windows",
+                    application_version="0.3.0",
+                    now=now + timedelta(minutes=31),
+                )
+        with self.session.begin():
+            invitation = invite_member(
+                self.session,
+                self.owner_session.principal,
+                self.organization_id,
+                email="analyst@example.test",
+                role="analyst",
+            )
+        with self.session.begin():
+            analyst = accept_invitation(
+                self.session,
+                invitation.token,
+                password="a-strong-analyst-password",
+            )
+        with self.assertRaises(PermissionDenied):
+            with self.session.begin():
+                create_device_enrollment(
+                    self.session,
+                    analyst.principal,
+                    self.organization_id,
+                )
+        with self.session.begin():
+            device = consume_device_enrollment(
+                self.session,
+                enrollment.token,
+                name="Endpoint 01",
+                operating_system="Windows",
+                application_version="0.3.0",
+            )
+        with self.session.begin():
+            principal = authenticate_device_token(
+                self.session, device.credential
+            )
+            event = {
+                "event_id": "b" * 64,
+                "kind": "process",
+                "subject": "pid:123",
+                "source": "psutil.process_iter",
+                "observed_at": now,
+                "data": {"command_line": "sensitive argument"},
+            }
+            with self.assertRaisesRegex(ValueError, "unsupported or sensitive"):
+                ingest_device_events(self.session, principal, [event])
+            oversized_event = {
+                **event,
+                "event_id": "d" * 64,
+                "data": {
+                    "name": "n" * 4096,
+                    "path": "p" * 4096,
+                    "parent_name": "p" * 4096,
+                },
+            }
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                ingest_device_events(
+                    self.session, principal, [oversized_event]
+                )
+            with self.assertRaisesRegex(ValueError, "between 1 and 100"):
+                ingest_device_events(
+                    self.session, principal, [event] * 101
+                )
+
     def test_api_exposes_auth_contract_and_remote_binds_require_tls(self):
         app = create_app(sessionmaker(bind=self.engine, expire_on_commit=False))
         paths = app.openapi()["paths"]
         self.assertIn("/v1/auth/login", paths)
         self.assertIn("/v1/auth/logout", paths)
         self.assertIn("/v1/organizations/{organization_id}/members", paths)
+        self.assertIn("/v1/organizations/{organization_id}/devices/enrollments", paths)
+        self.assertIn("/v1/devices/enroll", paths)
+        self.assertIn("/v1/devices/events", paths)
         self.assertFalse(_listener_requires_tls("127.0.0.1"))
         self.assertTrue(_listener_requires_tls("localhost"))
         self.assertTrue(_listener_requires_tls("0.0.0.0"))
@@ -330,6 +520,134 @@ class OrganizationAuthTests(unittest.TestCase):
             body=b"x" * (1_048_577),
         ))
         self.assertEqual(oversized["status"], 413)
+
+    def test_api_device_enrollment_ingestion_and_revocation(self):
+        api_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        self.addCleanup(api_engine.dispose)
+        event.listen(
+            api_engine,
+            "connect",
+            lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"),
+        )
+        Base.metadata.create_all(api_engine)
+        with Session(api_engine) as api_session, api_session.begin():
+            organization_id = create_initial_owner(
+                api_session,
+                organization_name="Device API Test",
+                email="device-owner@example.test",
+                password="a-strong-device-owner-password",
+            )
+        app = create_app(sessionmaker(bind=api_engine, expire_on_commit=False))
+        login = asyncio.run(_asgi_request(
+            app,
+            method="POST",
+            path="/v1/auth/login",
+            body=json.dumps({
+                "email": "device-owner@example.test",
+                "password": "a-strong-device-owner-password",
+            }).encode(),
+        ))
+        user_token = json.loads(login["body"])["access_token"]
+        enrollment_response = asyncio.run(_asgi_request(
+            app,
+            method="POST",
+            path=f"/v1/organizations/{organization_id}/devices/enrollments",
+            headers={"authorization": f"Bearer {user_token}"},
+        ))
+        self.assertEqual(enrollment_response["status"], 201)
+        enrollment_token = json.loads(enrollment_response["body"])["token"]
+        enrolled = asyncio.run(_asgi_request(
+            app,
+            method="POST",
+            path="/v1/devices/enroll",
+            body=json.dumps({
+                "token": enrollment_token,
+                "name": "Endpoint 01",
+                "operating_system": "Windows",
+                "application_version": "0.3.0",
+            }).encode(),
+        ))
+        self.assertEqual(enrolled["status"], 201)
+        enrollment_body = json.loads(enrolled["body"])
+        device_id = enrollment_body["device_id"]
+        device_token = enrollment_body["device_credential"]
+        event_payload = {
+            "events": [{
+                "event_id": "c" * 64,
+                "kind": "proxy",
+                "subject": "example.test",
+                "source": "sentinel.proxy",
+                "observed_at": datetime.now(timezone.utc).isoformat(),
+                "data": {
+                    "http": True,
+                    "cleartext_auth": False,
+                    "http_host": "example.test",
+                    "encrypted": False,
+                },
+            }]
+        }
+        event_response = asyncio.run(_asgi_request(
+            app,
+            method="POST",
+            path="/v1/devices/events",
+            headers={"authorization": f"Bearer {device_token}"},
+            body=json.dumps(event_payload).encode(),
+        ))
+        self.assertEqual(event_response["status"], 202)
+        self.assertEqual(json.loads(event_response["body"]), {"accepted": 1, "duplicates": 0})
+        duplicate_response = asyncio.run(_asgi_request(
+            app,
+            method="POST",
+            path="/v1/devices/events",
+            headers={"authorization": f"Bearer {device_token}"},
+            body=json.dumps(event_payload).encode(),
+        ))
+        self.assertEqual(
+            json.loads(duplicate_response["body"]),
+            {"accepted": 0, "duplicates": 1},
+        )
+        invalid_payload = json.loads(json.dumps(event_payload))
+        invalid_payload["events"][0]["data"]["command_line"] = "private argument"
+        rejected = asyncio.run(_asgi_request(
+            app,
+            method="POST",
+            path="/v1/devices/events",
+            headers={"authorization": f"Bearer {device_token}"},
+            body=json.dumps(invalid_payload).encode(),
+        ))
+        self.assertEqual(rejected["status"], 422)
+        with Session(api_engine) as api_session:
+            stored_device = api_session.get(Device, device_id)
+            stored_events = api_session.scalars(select(SecurityEvent)).all()
+            self.assertEqual(stored_device.credential_hash, hash_token(device_token))
+            self.assertEqual(len(stored_events), 1)
+
+        device_list = asyncio.run(_asgi_request(
+            app,
+            method="GET",
+            path=f"/v1/organizations/{organization_id}/devices",
+            headers={"authorization": f"Bearer {user_token}"},
+        ))
+        self.assertEqual(device_list["status"], 200)
+        self.assertNotIn("credential_hash", device_list["body"].decode())
+        revoked = asyncio.run(_asgi_request(
+            app,
+            method="DELETE",
+            path=f"/v1/organizations/{organization_id}/devices/{device_id}",
+            headers={"authorization": f"Bearer {user_token}"},
+        ))
+        self.assertEqual(revoked["status"], 204)
+        heartbeat = asyncio.run(_asgi_request(
+            app,
+            method="POST",
+            path="/v1/devices/heartbeat",
+            headers={"authorization": f"Bearer {device_token}"},
+        ))
+        self.assertEqual(heartbeat["status"], 401)
 
 
 async def _asgi_request(app, *, method, path, body=b"", headers=None):

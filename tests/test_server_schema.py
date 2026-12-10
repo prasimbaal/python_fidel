@@ -103,6 +103,7 @@ class OrganizationSchemaTests(unittest.TestCase):
         revisions = (
             "0001_organizational_schema",
             "0002_auth_lookup_context",
+            "0003_device_lookup_context",
         )
         for revision in revisions:
             try:
