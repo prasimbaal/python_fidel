@@ -14,7 +14,7 @@ sentinel-desk = "sentinel.__main__:main"
 
 [tool.setuptools]
 packages = ["sentinel", "sentinel.collectors", "sentinel.ui"]
-py-modules = ["proxy_common"]
+py-modules = ["proxy_common", "proxy_logging"]
 
 [tool.setuptools.package-data]
 sentinel = ["default_rules.json"]

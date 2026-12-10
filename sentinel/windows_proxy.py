@@ -130,6 +130,8 @@ class WindowsProxyManager:
             lease = json.loads(self.journal.read_text(encoding="utf-8"))
             if not isinstance(lease, dict) or not {"before", "applied"} <= lease.keys():
                 raise ValueError("Invalid proxy recovery journal; preserve it for manual recovery")
+            self._validate_state(lease["before"])
+            self._validate_state(lease["applied"])
             restoration = self.restoration(lease, backend.read())
             if restoration is not None:
                 backend.write(restoration)
@@ -139,14 +141,29 @@ class WindowsProxyManager:
         finally:
             backend.release()
 
+    @staticmethod
+    def _validate_state(state):
+        required = {"flags", "server", "bypass", "pac"}
+        if not isinstance(state, dict) or set(state) != required:
+            raise ValueError("Invalid proxy recovery state; preserve it for manual recovery")
+        if (isinstance(state["flags"], bool) or not isinstance(state["flags"], int)
+                or not 0 <= state["flags"] <= 0xFFFFFFFF):
+            raise ValueError("Invalid proxy flags in recovery state; preserve it for manual recovery")
+        if any(not isinstance(state[key], str) or len(state[key]) > 32767
+               for key in ("server", "bypass", "pac")):
+            raise ValueError("Invalid proxy text in recovery state; preserve it for manual recovery")
+
     def start(self, domains=(), port=8890):
         if self.lease:
             raise RuntimeError("Windows proxy lease is already active")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError("Proxy port must be between 1 and 65535")
         self.recover()
         backend = self._backend()
         backend.acquire()
         try:
             before = backend.read()
+            self._validate_state(before)
             if "127.0.0.1:8890" in before["server"] and before["flags"] & 2:
                 raise OSError("Windows already points to Sentinel's proxy but no recovery journal exists. Restore the previous Windows proxy configuration first.")
             applied = dict(flags=3, server=f"http=127.0.0.1:{port};https=127.0.0.1:{port}",
