@@ -1,8 +1,9 @@
 """Passive Scapy adapter; raw payload bytes never leave the decoder."""
 from collections import OrderedDict, deque
+from datetime import datetime, timezone
 import re
 import time
-from ..models import Observation
+from ..models import Observation, utc_now
 
 
 def http_metadata(payload: bytes) -> dict:
@@ -61,7 +62,16 @@ class PacketDecoder:
                     protocol=protocol, size_bytes=len(packet), tcp_flags=flags,
                     dns_query=domain.lower(), dns_long_label=any(len(label) >= 55 for label in domain.split(".")),
                     syn_unique_ports=unique, **http_metadata(payload))
-        return Observation("packet", f"{src}:{sport} → {dst}:{dport}/{protocol}", data)
+        timestamp = utc_now()
+        source = "scapy.packet_capture"
+        if clock is not None:
+            source = "scapy.pcap"
+            try:
+                timestamp = datetime.fromtimestamp(float(clock), timezone.utc).isoformat()
+            except (OverflowError, OSError, TypeError, ValueError):
+                timestamp = "invalid-pcap-timestamp"
+        return Observation("packet", f"{src}:{sport} → {dst}:{dport}/{protocol}",
+                           data, timestamp, source)
 
 
 def interfaces() -> list[tuple[str, str]]:

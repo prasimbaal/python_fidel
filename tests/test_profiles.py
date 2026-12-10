@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from sentinel.config import Settings
 from sentinel.domains import domain_matches, normalize_domain
-from sentinel.models import Observation
+from sentinel.models import Finding, Observation, ProcessIdentity
 from sentinel.service import InspectionService
 from sentinel.tenants import TenantRepository
 from sentinel.windows_proxy import WindowsProxyManager
@@ -187,6 +187,87 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(self.repository.profile(self.first)["notes"], "notes")
         with self.assertRaises(ValueError): self.repository.start_session(self.first, "PC")
         with self.assertRaises(ValueError): self.repository.save_settings(self.first, Settings())
+
+    def test_investigation_context_persists_without_cross_tenant_leakage(self):
+        identity = ProcessIdentity(42, 1000).key
+        process_observation = Observation(
+            "process", identity,
+            {"pid": 42, "created": 1000, "process_identity": identity,
+             "parent_process_identity": None, "office_child_shell": True},
+            source="tenant-a-process",
+        )
+        connection = Observation(
+            "connection", "UDP socket A",
+            {"protocol": "UDP", "local_ip": "192.0.2.10", "local_port": 53000,
+             "remote_ip": "192.0.2.53", "remote_port": 53,
+             "process_identity": identity},
+            source="tenant-a-socket",
+        )
+        packet = Observation(
+            "packet", "DNS A",
+            {"protocol": "UDP", "src_ip": "192.0.2.10", "src_port": 53000,
+             "dst_ip": "192.0.2.53", "dst_port": 53,
+             "dns_query": "a.example", "cleartext_auth": True},
+            source="tenant-a-packet",
+        )
+        first = InspectionService(Settings(), self.repository, self.first)
+        first.ingest_many([process_observation, connection, packet])
+        first_context = next(f for f in first.store.findings.values()
+                             if f.rule_id == "NET-002").investigation
+        self.assertEqual(first_context.tenant_id, self.first)
+        self.assertIn("tenant-a-socket",
+                      {item.source for item in first_context.evidence})
+
+        other_process = Observation(
+            "process", identity,
+            {"pid": 42, "created": 1000, "process_identity": identity,
+             "parent_process_identity": None, "office_child_shell": True},
+            source="tenant-b-process",
+        )
+        other_connection = Observation(
+            "connection", "UDP socket B",
+            dict(connection.data, local_port=54000),
+            source="tenant-b-socket",
+        )
+        other_packet = Observation(
+            "packet", "DNS B",
+            dict(packet.data, src_port=54000),
+            source="tenant-b-packet",
+        )
+        second = InspectionService(Settings(), self.repository, self.second)
+        second.ingest_many([other_process, other_connection, other_packet])
+        second_context = next(f for f in second.store.findings.values()
+                              if f.rule_id == "NET-002").investigation
+        self.assertEqual(second_context.tenant_id, self.second)
+        self.assertNotEqual(first_context.context_id, second_context.context_id)
+        self.assertNotIn("tenant-b-socket",
+                         {item.source for item in first_context.evidence})
+        self.assertNotIn("tenant-a-socket",
+                         {item.source for item in second_context.evidence})
+        with self.assertRaisesRegex(ValueError, "different tenant"):
+            second.store.attach_investigation(identity, first_context)
+
+        loaded = self.repository.load_findings(self.first)
+        loaded_packet = next(f for f in loaded if f.rule_id == "NET-002")
+        self.assertEqual(loaded_packet.investigation.tenant_id, self.first)
+        self.assertEqual(
+            {item.source for item in loaded_packet.investigation.evidence},
+            {item.source for item in first_context.evidence},
+        )
+
+    def test_pre_phase3_finding_payload_loads_without_investigation(self):
+        observation = Observation("process", "legacy", {"high_cpu_samples": 3})
+        finding = Finding("PERF-001", "medium", "performance", "Legacy", "", "",
+                          observation)
+        payload = finding.to_dict()
+        payload.pop("investigation")
+        self.repository.db.execute(
+            "INSERT INTO findings VALUES (?,?,?,?,?,?)",
+            (self.first, *finding.key, json.dumps(payload), finding.last_seen),
+        )
+        self.repository.db.commit()
+        loaded = self.repository.load_findings(self.first)
+        self.assertIsNone(loaded[0].investigation)
 
 
 class DomainTests(unittest.TestCase):

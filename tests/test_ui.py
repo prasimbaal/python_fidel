@@ -10,6 +10,7 @@ try:
     from PyQt6.QtGui import QFontDatabase
     from sentinel.ui.window import MainWindow
     from sentinel.config import Settings
+    from sentinel.models import EvidenceReference, InvestigationContext
     HAS_QT = True
 except ImportError:
     HAS_QT = False
@@ -40,6 +41,29 @@ class DesktopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.assertTrue(window.grab().save(str(Path(directory) / "screen.png")))
         window.close()
+
+    def test_investigation_provenance_is_visible_in_finding_details(self):
+        window = MainWindow(Settings(), demo=True)
+        try:
+            finding = window.selected_finding()
+            finding.investigation = InvestigationContext(
+                context_id="context-1", tenant_id=None,
+                process_identity="pid:42:created_us:1000000",
+                ancestry=["pid:1:created_us:100000"],
+                evidence=[EvidenceReference(
+                    observation_id="event-1", kind="process", subject="process",
+                    timestamp="2026-01-01T00:00:00+00:00",
+                    source="psutil.process_iter", relationship="primary",
+                )],
+                window_seconds=30,
+            )
+            window.show_finding()
+            details = window.details.toPlainText()
+            self.assertIn("Investigation context", details)
+            self.assertIn("psutil.process_iter", details)
+            self.assertIn("pid:1:created_us:100000", details)
+        finally:
+            window.close()
 
     def test_monitor_worker_stops_without_destroying_a_running_thread(self):
         from unittest.mock import patch

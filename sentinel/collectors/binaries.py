@@ -71,7 +71,7 @@ class BinaryInspector:
         data = dict(path=str(path), name=path.name, size_bytes=before.st_size,
                     sha256=digest.hexdigest(), is_pe=is_pe, **signature,
                     **path_flags(path.name, str(path)))
-        observation = Observation("binary", str(path), data)
+        observation = Observation("binary", str(path), data, source="binary.inspection")
         self.cache[key] = observation
         while len(self.cache) > 256:
             self.cache.popitem(last=False)
