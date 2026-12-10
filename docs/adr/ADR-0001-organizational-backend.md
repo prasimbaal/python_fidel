@@ -32,4 +32,4 @@ PostgreSQL and RLS add network/database cost relative to local SQLite. Tenant-ke
 
 ## Compatibility and migration implications
 
-The current local SQLite file and personal mode remain operational and are not migrated automatically. Organizational data uses a separate PostgreSQL database and explicit Alembic revisions. The server package is optional. No server schema or runtime code exists at the time this ADR is accepted; each implementation bundle must update this ADR's status if the decision changes.
+The current local SQLite file and personal mode remain operational and are not migrated automatically. Organizational data uses a separate PostgreSQL database and explicit Alembic revisions. The server package is optional. The initial implementation now includes schema revisions and user/membership APIs; device enrollment and ingestion remain planned, and PostgreSQL runtime behavior is unverified. Revisit this ADR if implementation changes the accepted trust boundary or persistence decision.

@@ -22,15 +22,17 @@ sequenceDiagram
 
 The local tenant ID is selected by the desktop and scopes local SQLite queries. It does not authenticate a remote user or protect a shared server.
 
-## Organization persistence foundation (implemented)
+## Organization persistence and user access (partially implemented)
 
-The current server-side flow is limited to schema setup and scoped database transactions:
+The server-side user flow is implemented as follows:
 
-1. Alembic loads `sentinel.server.models.Base` and creates the PostgreSQL organization schema.
-2. The initial migration enables and forces RLS on organization-owned tables and installs the audit mutation trigger.
-3. A caller must begin a SQLAlchemy transaction before `set_rls_context` records user and organization scope; PostgreSQL settings are transaction-local.
+1. Alembic creates the PostgreSQL organization schema, row-level policies, and audit mutation trigger.
+2. The operator uses the separate `SENTINEL_SERVER_BOOTSTRAP_DATABASE_URL` to create the first owner through the interactive bootstrap command.
+3. Login verifies an Argon2id password, limits failed attempts by account/source, and returns a random bearer token while persisting only its hash.
+4. Each authenticated request resolves the token hash under a narrowly scoped RLS lookup, then sets user/organization scope inside the request transaction.
+5. Membership and role checks run in the service layer. Invitations are stored hashed, expire, are consumed once, and create an audit row in the same transaction.
 
-This does not yet authenticate a caller or authorize that caller to choose those IDs. No route or service currently invokes the helper, so the server package is not ready to accept requests.
+The lookup contexts only expose the exact session, invitation, or login identity being verified. The API also caps request bodies at 1 MiB and its runner binds to loopback unless both TLS files are configured for a remote bind. PostgreSQL execution and RLS behavior remain unverified against a live server.
 
 ## Intended Organization flow (planned)
 
@@ -42,4 +44,4 @@ This does not yet authenticate a caller or authorize that caller to choose those
 6. It submits batches over TLS with device authentication and stable event IDs. Server ingestion is organization-scoped and idempotent.
 7. Administrative changes append audit records in the same transaction as the change.
 
-This flow is a design target. It is not currently connected to the desktop.
+The device enrollment, ingestion, outbox, and desktop connections in this flow are still design targets and are not implemented.

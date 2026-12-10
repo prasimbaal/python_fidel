@@ -11,15 +11,16 @@
 - `sentinel/server/models.py` defines the separate organization-server persistence schema.
 - `sentinel/server/database.py` requires PostgreSQL for server use and records transaction-local identity/organization scope for RLS.
 - `sentinel/server/migrations/` contains the initial organization schema, RLS policies, composite device-ownership constraints, and append-only audit-row trigger.
+- `sentinel/server/auth.py` implements Argon2id password checks, throttled login, and expiring hashed bearer sessions.
+- `sentinel/server/permissions.py` maps membership roles to service permissions.
+- `sentinel/server/services.py` implements first-owner bootstrap, invitations, membership listing/changes, owner protections, and audit writes.
+- `sentinel/server/api.py` exposes bounded HTTP authentication and membership routes; `sentinel/server/bootstrap.py` provides one-time interactive owner setup.
 
 ## Planned Organization Edition components not yet implemented
 
 | Component | Responsibility | Trust boundary |
 |---|---|---|
-| `sentinel.server.api` | HTTP validation, dependency wiring, status codes | Internet-facing only with explicit TLS configuration |
-| `sentinel.server.auth` | User login, revocable user sessions, device credentials | Never trusts a caller-supplied tenant ID |
-| `sentinel.server.permissions` | Role-to-permission policy and authorization checks | Service layer, independent of UI visibility |
-| `sentinel.server.services` | Organization, membership, device, ingestion, and audit business rules | Receives verified principal and scoped transaction |
 | `sentinel.remote.outbox` | Bounded local queue and idempotent retry | Endpoint-local storage; sensitive payload minimization |
+| Device API/services | Enrollment, credential rotation/revocation, heartbeat, event ingestion | Device identity is distinct from user sessions |
 
-The API, authentication, permission/service layer, outbox, and all desktop integration remain planned. The database foundation is not yet a usable organization service; in particular, no PostgreSQL runtime integration test has been run.
+The API currently covers user authentication and membership administration only. The service is not production-ready: no PostgreSQL runtime integration test has been run, and the device/outbox/desktop portions remain planned.

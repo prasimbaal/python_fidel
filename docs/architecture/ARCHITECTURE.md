@@ -17,30 +17,30 @@ flowchart LR
   F --> L[(Local SQLite tenant history)]
 ```
 
-## Organization Edition foundation (implemented; incomplete)
+## Organization Edition backend (partially implemented)
 
-The optional `sentinel.server` package now contains organization persistence models, PostgreSQL-only engine configuration, transaction-local RLS context setup, and an Alembic schema/RLS migration. These are a persistence foundation only: there is no HTTP API, authentication flow, authorization service, device enrollment, event ingestion, or desktop connection yet.
+The optional `sentinel.server` package now contains organization persistence models, PostgreSQL-only engine configuration, transaction-local RLS context setup, an HTTP API, Argon2id authentication, opaque revocable sessions, invitation acceptance, role checks, owner protections, and an Alembic schema/RLS migration. It is not connected to the desktop and does not yet implement device enrollment, event ingestion, or synchronization.
 
-The following diagram is the target trust boundary for later bundles, not a claim that those integrations already work.
+The diagram distinguishes the implemented user/auth path from the future endpoint path.
 
 ```mermaid
 flowchart LR
   subgraph Endpoint["Endpoint trust boundary"]
     UI[Sentinel Desk] --> C[Collectors]
     C --> S[Local InspectionService]
-    S --> Q[(Bounded local outbox)]
+    S -. planned .-> Q[(Bounded local outbox)]
   end
-  Q -->|HTTPS + device credential| API[FastAPI service]
+  Q -. planned HTTPS .-> API[FastAPI service]
   subgraph Server["Organization service boundary"]
-    API --> AUTH[Authentication and authorization]
-    AUTH --> APP[Organization services]
+    API --> AUTH[User authentication]
+    AUTH --> APP[Membership and RBAC services]
     APP --> DB[(PostgreSQL)]
     DB --> RLS[Organization-scoped RLS]
   end
-  ADMIN[Organization administrator] -->|HTTPS + user session| API
+  ADMIN[Organization administrator] -->|Bearer session; TLS for remote bind| API
 ```
 
-Personal Edition continues without importing the optional server dependencies or requiring a network account.
+The user/authentication path is implemented as an optional API service. Device enrollment, endpoint outbox, remote ingestion, and Personal Edition integration remain planned. Personal Edition continues without importing the optional server dependencies or requiring a network account.
 
 ## Decisions and status
 

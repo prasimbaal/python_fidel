@@ -250,16 +250,6 @@ def upgrade():
 
 
 def downgrade():
-    op.execute("DROP TRIGGER IF EXISTS audit_events_append_only ON audit_events")
-    op.execute("DROP FUNCTION IF EXISTS reject_audit_mutation()")
-    op.drop_table("audit_events")
-    op.drop_table("organization_policies")
-    op.drop_table("central_findings")
-    op.drop_table("security_events")
-    op.drop_table("device_enrollments")
-    op.drop_table("devices")
-    op.drop_table("invitations")
-    op.drop_table("user_sessions")
-    op.drop_table("memberships")
-    op.drop_table("users")
-    op.drop_table("organizations")
+    raise RuntimeError(
+        "Organization schema migrations are forward-only to prevent data loss"
+    )

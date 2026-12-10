@@ -1,9 +1,9 @@
 # Iteration 4: Phase 4 organizational multi-tenancy
 
-**Status:** Design documented; persistence foundation implemented; Phase 4 remains in progress
+**Status:** Design, persistence, authentication, and membership/RBAC bundles implemented; Phase 4 remains in progress
 **Current branch:** `feature/phase4-organizational-tenancy`
-**Database changes:** Initial PostgreSQL schema/migration defined; not applied to a database. Personal SQLite is unchanged.
-**Dependencies added:** Optional SQLAlchemy, Alembic, and Psycopg server extra; desktop dependencies unchanged.
+**Database changes:** PostgreSQL revisions 0001-0002 defined; not applied to a database. Personal SQLite is unchanged.
+**Dependencies added:** Optional SQLAlchemy, Alembic, Psycopg, FastAPI, Uvicorn, and Argon2 server extra; desktop dependencies unchanged.
 
 ## Existing architecture reviewed
 
@@ -25,7 +25,7 @@ Before the persistence foundation, `sentinel/tenants.py` was only a local SQLite
 ## Implementation bundles
 
 1. **Persistence foundation — implemented in this iteration.** Organizational schema, migration foundation, membership/role model, and tenant-scoped database context.
-2. Authentication/session lifecycle, service-level RBAC, owner protections, and audit records.
+2. **Authentication/RBAC — implemented in this iteration.** Session lifecycle, invitations, service-level role enforcement, owner protections, and audit records.
 3. One-time device enrollment, revocable device identity, bounded/idempotent ingestion, and offline-safe local queue.
 4. Optional desktop organization integration, end-to-end security tests, deployment/run documentation, and final architecture updates.
 
@@ -53,9 +53,17 @@ Implemented in the current branch:
 - An initial Alembic migration with organization RLS policies, restrictive deletion relationships, same-organization device foreign keys, and an append-only audit-row trigger.
 - SQLite schema tests for basic constraints, database mode, transaction context, and cross-organization device-reference rejection.
 
-Validation: the full suite passes (77 tests, including all 5 schema tests), and `alembic upgrade --sql head` renders the migration successfully. No live PostgreSQL migration or RLS integration test has been run. Authentication, RBAC enforcement, HTTP API, owner bootstrap, device enrollment, ingestion, retry/outbox, and GUI integration are not implemented. This is not Phase 4 completion or production readiness.
+The persistence foundation introduced in the first bundle is recorded above. The authentication/RBAC bundle adds:
 
-The schema foundation is the first implementation bundle. Subsequent implementation bundles should add authentication/RBAC and then enrollment/ingestion with their focused tests and documentation.
+- Argon2id password hashing, exact-email-scoped user lookups, 12-hour opaque sessions, logout/revoke-all, and per-account/source failed-login throttling.
+- A one-time interactive bootstrap command that requires a distinct PostgreSQL `BYPASSRLS` role; the running API rejects roles with `BYPASSRLS`.
+- Service-level role permissions, membership invitations/acceptance, last-owner protection, audit writes, and bounded HTTP routes.
+- Migration 0002 adds lookup RLS policies and the login-throttle table. The user API does not expose other members' emails or stored password hashes.
+- SQLite service/API tests for authentication, token revocation, invitations, role denial, owner protection, request-size limits, and TLS bind policy.
+
+The authentication/API suite passes (7 tests), the schema suite passes (6 tests), the full regression suite passes (85 tests), and offline rendering of Alembic revisions 0001-0002 succeeds. A regression test verifies both revisions reject destructive downgrades. Pylance reports no diagnostics in the changed service, API, or test files. No live PostgreSQL migration or RLS integration test has been run. Device enrollment, ingestion, retry/outbox, and GUI integration are not implemented. This is not Phase 4 completion or production readiness.
+
+The schema foundation and auth/RBAC implementation are separate tested bundles. The next bundle should implement device enrollment/ingestion and offline-safe event delivery.
 
 ## Files changed in the persistence foundation bundle
 
@@ -69,3 +77,16 @@ The schema foundation is the first implementation bundle. Subsequent implementat
 - `sentinel/server/migrations/versions/0001_organizational_schema.py` — initial PostgreSQL schema, RLS, referential integrity, and audit trigger.
 - `tests/test_server_schema.py` — focused schema and tenant ownership tests.
 - Architecture/system-design docs listed above — implementation status and verified boundaries.
+
+## Files changed in the authentication/RBAC bundle
+
+- `pyproject.toml` — adds optional FastAPI, Uvicorn, and Argon2 dependencies.
+- `sentinel/server/auth.py` — password verification, pseudonymous login throttling, opaque session issue/lookup/revocation.
+- `sentinel/server/permissions.py` — role/permission mapping.
+- `sentinel/server/services.py` — initial owner bootstrap, organization access, invitations, member roles, last-owner checks, and audit rows.
+- `sentinel/server/api.py`, `sentinel/server/__main__.py` — bounded HTTP API and loopback/TLS-aware server runner.
+- `sentinel/server/bootstrap.py` — privileged one-time interactive owner setup.
+- `sentinel/server/database.py` — exact lookup contexts and database-role enforcement.
+- `sentinel/server/models.py`, `sentinel/server/migrations/versions/0002_auth_lookup_context.py` — login-throttle persistence and authentication-related RLS.
+- `tests/test_server_auth.py`, `tests/test_server_schema.py` — focused auth, invitation, owner, API, RLS-context, schema, and non-destructive migration tests.
+- API, architecture, security, database, tenancy, ADR, and iteration documentation — actual route/security status and operating instructions.

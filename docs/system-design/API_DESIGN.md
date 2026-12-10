@@ -2,18 +2,40 @@
 
 ## Status
 
-The current application has no HTTP organization backend. The API below is planned, not implemented.
+The optional FastAPI organization backend is partially implemented. It currently provides user authentication and membership administration only. Device-facing endpoints and desktop synchronization remain planned.
 
 ## Proposed API boundaries
 
-- `POST /v1/auth/login`, `POST /v1/auth/logout`, `POST /v1/auth/revoke-sessions`
-- `GET /v1/me`, `GET /v1/me/organizations`
-- `POST /v1/organizations/{org_id}/invitations`, `POST /v1/invitations/accept`
-- `GET/PATCH /v1/organizations/{org_id}` and `GET/POST /v1/organizations/{org_id}/members`
+- Implemented: `POST /v1/auth/login`, `POST /v1/auth/logout`, `POST /v1/auth/revoke-sessions`
+- Implemented: `GET /v1/me`, `GET /v1/me/organizations`
+- Implemented: `POST /v1/organizations/{org_id}/invitations`, `POST /v1/invitations/accept`
+- Implemented: `GET /v1/organizations/{org_id}/members`, `PATCH` and `DELETE /v1/organizations/{org_id}/members/{user_id}`
 - `POST /v1/organizations/{org_id}/devices/enrollments`
 - `POST /v1/devices/enroll`, `POST /v1/devices/heartbeat`, `POST /v1/devices/events`
 - Tenant-scoped event/finding/device/policy/audit read endpoints with explicit permissions and pagination.
 
 User endpoints use short-lived, opaque bearer sessions; device endpoints use a distinct device credential. Credentials are never accepted in query parameters or logged. Request schemas are versioned and size-bounded. Event batches have a maximum count and idempotency keys; response indicates accepted and duplicate records without revealing other organizations' records.
 
-The service layer owns business rules and authorization. API handlers only validate transport data, obtain principals, call services, and map errors. Server startup defaults to loopback; a remote listener requires explicit TLS certificate and key. No API routes currently exist.
+The service layer owns membership/role decisions and owner protections. API handlers validate transport data, resolve bearer principals, call services, and map expected errors. Login throttling is persisted using hashed account/source keys; bodies are capped at 1 MiB. User sessions and invitation tokens are opaque and stored only as hashes. Server startup defaults to loopback; a remote listener requires explicit TLS certificate and key. Forwarded headers are not trusted.
+
+Invitation creation returns the one-time token to the authorized administrator in the response; no email-delivery service exists yet. The administrator must deliver it through an approved channel. Member listings expose user IDs and roles, not other members' email addresses.
+
+Member listing uses `limit` (default 100, maximum 500) and `offset` (maximum 1,000,000) pagination.
+
+## Running the optional server
+
+Install the extra, configure PostgreSQL and distinct database roles, apply migrations using the migration role, and bootstrap the first owner with a `BYPASSRLS` bootstrap role:
+
+```powershell
+python -m pip install -e ".[organization-server]"
+$env:SENTINEL_SERVER_DATABASE_URL = "postgresql+psycopg://migration-role@localhost/sentinel"
+python -m alembic upgrade head
+$env:SENTINEL_SERVER_BOOTSTRAP_DATABASE_URL = "postgresql+psycopg://bootstrap-role@localhost/sentinel"
+python -m sentinel.server.bootstrap
+$env:SENTINEL_SERVER_DATABASE_URL = "postgresql+psycopg://app-role@localhost/sentinel"
+python -m sentinel.server
+```
+
+The app role must not have `BYPASSRLS`; the migration and bootstrap roles are privileged and must not be used by the running API. The listener defaults to `127.0.0.1:8765`. Remote binding requires `SENTINEL_SERVER_HOST`, `SENTINEL_SERVER_TLS_CERT`, and `SENTINEL_SERVER_TLS_KEY`. The Personal Edition remains `python -m sentinel` and does not need PostgreSQL.
+
+Migrations were rendered offline and service/API tests use isolated SQLite. No migration has been applied to PostgreSQL; the server must not be treated as production-ready until role grants, RLS, TLS, backups, and cross-tenant integration behavior are verified against PostgreSQL.

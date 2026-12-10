@@ -1,3 +1,4 @@
+from importlib import import_module
 import unittest
 
 try:
@@ -97,6 +98,24 @@ class OrganizationSchemaTests(unittest.TestCase):
                 self.session, user_id=self.user.id,
                 organization_id=self.organization.id,
             )
+
+    def test_schema_migrations_refuse_destructive_downgrades(self):
+        revisions = (
+            "0001_organizational_schema",
+            "0002_auth_lookup_context",
+        )
+        for revision in revisions:
+            try:
+                migration = import_module(
+                    f"sentinel.server.migrations.versions.{revision}"
+                )
+            except ModuleNotFoundError as error:
+                if error.name == "alembic":
+                    self.skipTest("Alembic is not installed")
+                raise
+            with self.subTest(revision=revision):
+                with self.assertRaisesRegex(RuntimeError, "forward-only"):
+                    migration.downgrade()
 
 
 if __name__ == "__main__":

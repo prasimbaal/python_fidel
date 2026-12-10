@@ -92,6 +92,22 @@ class UserSession(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    __table_args__ = (
+        CheckConstraint(
+            "failed_attempts >= 0", name="ck_login_attempts_nonnegative"
+        ),
+        Index("ix_login_attempts_window", "window_started_at"),
+    )
+
+    email_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Invitation(Base):
     __tablename__ = "invitations"
     __table_args__ = (

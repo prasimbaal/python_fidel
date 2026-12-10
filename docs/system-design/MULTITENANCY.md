@@ -6,9 +6,9 @@ The local SQLite `tenants` entries are profiles chosen by one local desktop user
 
 ## Organization Edition foundation (partially implemented)
 
-The ORM/migration define `organizations` as the canonical server tenant and add `organization_id` to organization-owned rows. Memberships are unique per organization/user. Security events and central findings reference `(organization_id, device_id)` as a composite foreign key, so a device cannot be cross-linked across organizations. PostgreSQL RLS is enabled/forced for the organization-owned tables; membership reads may also be scoped to the current user, but membership writes still require the active organization setting. The database helper can set user/organization scope transaction-locally.
+The ORM/migrations define `organizations` as the canonical server tenant and add `organization_id` to organization-owned rows. Memberships are unique per organization/user. Security events and central findings reference `(organization_id, device_id)` as a composite foreign key, so a device cannot be cross-linked across organizations. PostgreSQL RLS is enabled/forced on organization-owned tables and users. Session, invitation, and login lookup scopes are exact and transaction-local; membership reads may be scoped to the current user, while membership writes require the active organization setting. The app role is rejected if it can bypass RLS.
 
-Authentication, membership validation, role/permission checks, API routes, and service use of this helper are not yet implemented. Therefore this schema does not yet provide an end-to-end tenant security boundary. The migration has not been applied to live PostgreSQL, and real RLS behavior remains unverified.
+User authentication, membership validation, role/permission checks, invitation handling, owner protections, and the API's use of scoped transactions are implemented. The first owner is created through a separate interactive bootstrap command using a database role with `BYPASSRLS`; that command is not exposed over HTTP. The API does not expose a caller-supplied organization ID as authorization. Device enrollment/ingestion remain unimplemented. The migrations have not been applied to live PostgreSQL, so real RLS behavior remains unverified.
 
 ## Organization Edition target (planned)
 

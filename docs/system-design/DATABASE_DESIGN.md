@@ -6,7 +6,7 @@
 
 ## Organization Edition database foundation (implemented; incomplete)
 
-`sentinel/server/models.py` defines the organization ORM schema; `sentinel/server/migrations/versions/0001_organizational_schema.py` defines the initial PostgreSQL migration. `sentinel/server/database.py` requires PostgreSQL except when tests explicitly opt into SQLite. The migration has been rendered offline to SQL, but has not been applied to a live PostgreSQL instance. The current optional `organization-server` package extra contains only SQLAlchemy, Alembic, and Psycopg; FastAPI, Uvicorn, and Argon2 dependencies should be added with their implementation bundle.
+`sentinel/server/models.py` defines the organization ORM schema; `0001_organizational_schema.py` and `0002_auth_lookup_context.py` define the initial PostgreSQL revisions. The migrations have been rendered offline to SQL, but have not been applied to a live PostgreSQL instance. The optional `organization-server` extra contains SQLAlchemy, Alembic, Psycopg, FastAPI, Uvicorn, and Argon2.
 
 Initial tables:
 
@@ -14,6 +14,7 @@ Initial tables:
 - `users`: globally unique normalized email, Argon2id password hash, status and timestamps.
 - `memberships`: organization/user foreign keys, role, status; unique `(organization_id, user_id)`.
 - `user_sessions`: user ID, hash of opaque token, expiry, revocation and creation times.
+- `login_attempts`: pseudonymous email/source keys, bounded failure window and lock expiry; rows older than 24 hours are pruned on login requests.
 - `invitations`: organization, normalized email, role, token hash, expiry, one-time consumption state.
 - `devices`: organization, device metadata, status, credential hash, rotation and last-seen timestamps.
 - `device_enrollments`: organization, one-time credential hash, expiry, creator, consumed timestamp.
@@ -26,8 +27,8 @@ Initial tables:
 
 ## Isolation, indexes, and migration policy
 
-Every organization-owned row has an `organization_id` and foreign key. `security_events` and `central_findings` also use composite `(organization_id, device_id)` foreign keys, preventing a record from naming a device in another organization. PostgreSQL RLS is enabled and forced by the migration, including a narrowly scoped membership read policy; writes are limited by the active organization context. `set_rls_context` uses transaction-local PostgreSQL settings and refuses calls outside a transaction. The application connection role must not own protected tables or have `BYPASSRLS`; migrations use a separate privileged role. These rules still require live PostgreSQL integration tests with the intended roles.
+Every organization-owned row has an `organization_id` and foreign key. `security_events` and `central_findings` also use composite `(organization_id, device_id)` foreign keys, preventing a record from naming a device in another organization. PostgreSQL RLS is enabled and forced by the migrations. User and invitation/session lookups require transaction-local exact-email/token scope; membership reads are limited to the caller's memberships; writes require the selected organization. `set_rls_context` clears lookup scopes and refuses calls outside a transaction. Server startup verifies that its role does not have `BYPASSRLS`; one-time owner bootstrap separately requires a `BYPASSRLS` role. These rules still require live PostgreSQL integration tests with the intended roles.
 
-Organization-owned records use restrictive foreign keys rather than cascade deletion; membership, device, user, and organization lifecycle should be represented by status/revocation. The audit trigger rejects row updates and deletes. It does not by itself protect against privileged `TRUNCATE`, so production grants must deny that operation to the application role. Migrations must preserve all existing local SQLite records; the server database is separate and does not auto-import personal data. Backups and restore procedures must include schema/version checks. Rollback may reverse schema changes only when it preserves records; otherwise use forward-compatible expand/contract migrations.
+Organization-owned records use restrictive foreign keys rather than cascade deletion; membership, device, user, and organization lifecycle should be represented by status/revocation. The audit trigger rejects row updates and deletes. It does not by itself protect against privileged `TRUNCATE`, so production grants must deny that operation to the application role. Organization migrations are forward-only and reject downgrade attempts to avoid dropping data. Migrations must preserve all existing local SQLite records; the server database is separate and does not auto-import personal data. Backups and restore procedures must include schema/version checks. Use forward-compatible expand/contract migrations for future changes.
 
-The initial schema does not yet have API/service validation, authentication, permission checks, ingestion limits, or PostgreSQL integration tests.
+The API/service layer now implements user authentication, membership RBAC, invitation handling, last-owner protections, and a 1 MiB request-body cap. Device ingestion limits, PostgreSQL integration tests, and application-role GRANT provisioning remain outstanding.
