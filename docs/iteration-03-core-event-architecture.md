@@ -6,52 +6,50 @@
 
 ## Architecture and data model
 
-Collectors continue to emit immutable `Observation` objects. The envelope now also carries its source and a deterministic observation ID derived from its content and timestamp. `ProcessIdentity` combines PID with process creation time, preventing PID reuse from joining distinct process lifetimes. Process observations include the captured parent identity when available; a candidate parent created after its child is rejected as a reused PID. Ancestry stops safely when a parent is missing, inaccessible, terminated, reused, or cyclic.
+Collectors continue to emit immutable `Observation` objects. The envelope carries a source and a deterministic observation ID derived from its content and timestamp. `ProcessIdentity` combines PID with process creation time, so PID reuse cannot join distinct process lifetimes. Parent identity is captured only when the reported PID and creation time are available and the candidate parent predates the child. Missing, inaccessible, terminated, reused, or cyclic ancestry stops safely.
 
-`CorrelationService` runs before deterministic rules in `InspectionService`. It keeps bounded in-memory process, connection, event, and pending-packet state per service/tenant. Packet-to-process attribution requires a unique OS-reported process identity, an exact protocol and local/remote endpoint tuple, and event timestamps within 30 seconds. When packet capture arrives before socket ownership, the packet may be enriched later. Hostname, DNS-name, or IP-only matches are never enough to infer ownership. Missing or conflicting telemetry remains unattributed.
+`CorrelationService` runs before deterministic rules in `InspectionService`. It keeps bounded in-memory process, connection, event, and pending-packet state per service/tenant. Packet-to-process attribution requires OS-reported process ownership, an exact protocol and local/remote endpoint tuple, and event timestamps within 30 seconds. Packets may be enriched if socket ownership arrives later. Hostname, DNS-name, IP-only, or temporal-proximity matches never attribute a process. Missing or conflicting telemetry remains unattributed.
 
-Findings can carry an `InvestigationContext` with tenant ID, focus process, bounded ancestry, correlation window, timestamps, and allowlisted `EvidenceReference` summaries. Late attribution updates matching in-memory findings and their persisted payloads. The UI presents this context and provenance without storing packet payloads or command-line strings in it.
+Findings can carry an `InvestigationContext` with tenant ID, focus process, bounded ancestry, correlation window, timestamps, and allowlisted `EvidenceReference` summaries. Late attribution updates matching in-memory findings and persisted payloads. The UI presents the context and provenance without storing packet payloads or command-line strings in the investigation summary.
 
 ## Files changed or created
 
 - `sentinel/models.py` — process identity, observation provenance/ID, evidence, investigation context, and optional finding context.
 - `sentinel/correlation.py` — bounded deterministic correlation, ancestry, exact-tuple ownership, pending packet resolution, and context construction.
-- `sentinel/collectors/processes.py` — parent process identity and socket ownership mapping; rejects temporally inconsistent parent PIDs and rechecks process creation time before socket attribution.
-- `sentinel/collectors/packets.py` — packet source labels and capture/PCAP timestamps.
+- `sentinel/collectors/processes.py` — parent identities, temporal validation against child creation time, and socket ownership validation against the current process lifetime.
+- `sentinel/collectors/packets.py` — capture/PCAP provenance and packet timestamps.
 - `sentinel/collectors/binaries.py`, `sentinel/collectors/proxy.py` — observation source labels.
 - `sentinel/rules.py` — accepts normalized connection observations in custom rules.
 - `sentinel/service.py` — correlation before rules, finding enrichment, tenant-scoped persistence updates.
-- `sentinel/store.py`, `sentinel/tenants.py` — association and round-trip of investigation context in existing finding JSON; rejects tenant-mismatched context and loads legacy payloads.
-- `sentinel/ui/workers.py`, `sentinel/ui/window.py` — connection ingestion and investigation provenance presentation.
-- `tests/test_correlation.py` — stable identity, PID reuse, ancestry, exact tuple, missing/out-of-order telemetry, unrelated events, and evidence association.
-- `tests/test_adapters.py` — process/socket identity, PID reuse, permissions, termination, command-line privacy, and collector behavior.
+- `sentinel/store.py`, `sentinel/tenants.py` — investigation association and backward-compatible round-trip through existing tenant-keyed finding JSON.
+- `sentinel/ui/workers.py`, `sentinel/ui/window.py` — connection ingestion and investigation provenance display.
+- `tests/test_adapters.py` — identity, PID reuse, permission, termination, and collector provenance.
+- `tests/test_correlation.py` — ancestry, exact tuple, stale/ambiguous ownership, missing/delayed telemetry, and evidence association.
 - `tests/test_profiles.py` — context serialization, legacy payload compatibility, and tenant isolation.
 - `tests/test_ui.py` — investigation context rendering.
-- `SENTINEL.md`, `README.md` — architecture, limitations, setup, run commands, and iteration references.
+- `README.md`, `SENTINEL.md` — run instructions, architecture, limits, and iteration references.
 
 ## Persistence, dependencies, and security/privacy
 
-There are no schema changes, destructive migrations, or data conversion steps. Investigation context is serialized into the existing tenant-keyed finding JSON payload; legacy findings without a context still load. No dependency was added.
+There are no schema changes, destructive migrations, or new dependencies. Investigation context is serialized into the existing tenant-keyed finding JSON payload; legacy findings without a context remain loadable.
 
-Process command lines are inspected transiently only to derive existing detection flags and are not included in observations or investigation evidence. Evidence summaries use per-kind allowlists and omit raw packet payloads and executable paths. Persisted investigation context can include process names/identities, network endpoints, DNS names, timestamps, and provenance; ordinary finding observations retain their existing fields. Exported reports can include existing finding data such as executable paths and hashes. Store and export locations should be handled as sensitive host telemetry.
+Command lines are inspected transiently only for existing derived flags and are not included in observations or investigation evidence. Evidence summaries use per-kind allowlists and omit raw packet payloads and executable paths. Persisted investigation context may contain process names/identities, endpoints, DNS names, timestamps, and provenance. Existing finding observations may contain their previous fields, and exports may include paths and hashes; handle stored and exported host telemetry accordingly.
 
-Correlation is deterministic and independent of AI. Persistent service use still requires an explicit tenant ID; contexts are checked against the current tenant before association. This is local profile isolation, not authenticated server-side organizational tenancy.
+Correlation is deterministic and independent of AI. Persistent service use still requires an explicit tenant ID, and context association verifies the active tenant. This remains local profile isolation, not authenticated server-side organizational tenancy.
 
 ## Validation
 
-Executed after the final implementation changes:
-
-- `.\.venv-sentinel\Scripts\python.exe -B -m unittest discover -s tests -v` — **71 tests passed**.
-- `.\.venv-sentinel\Scripts\python.exe -B -m compileall -q sentinel tests` — passed.
+- `python -B -m unittest discover -s tests -v` — **65 passed, 7 skipped** (72 tests discovered; Scapy and PyQt6 were unavailable).
+- `python -B -m compileall -q sentinel tests` — passed.
 - `git diff --check` — passed.
 
-The test suite includes PID reuse between process sampling and socket attribution, reused parent PIDs created after their child, parent termination during sampling, ambiguous and unrelated endpoints, missing and delayed telemetry, DNS tuple attribution, legacy finding loading, and cross-tenant context rejection.
+Coverage includes PID reuse between process sampling and socket attribution, reused parent PIDs created after their child, termination during sampling, unrelated/ambiguous endpoints, delayed and missing telemetry, DNS tuple attribution, persistence compatibility, and tenant isolation.
 
-## Limitations and remaining risks
+## Limitations
 
-Windows socket ownership and process metadata are subject to permission restrictions and process termination races. Socket ownership is verified against process creation time immediately after the OS socket snapshot, but the OS APIs do not provide an atomic process-lifetime/socket snapshot; a very narrow race cannot be eliminated. Access-denied, unavailable, ambiguous, or stale data is left unattributed.
+Windows socket ownership and process metadata are subject to permission and process-termination races. The OS does not provide an atomic process-lifetime/socket snapshot; a narrow race remains after identity verification. Access-denied, stale, unavailable, or ambiguous data is left unattributed.
 
-DNS attribution works only when a captured DNS packet's full transport tuple matches a recent socket record. Short-lived or unconnected UDP sockets, NAT/interface address differences, packet loss, capture permissions, and sampling gaps can prevent correlation. The design intentionally prefers missing attribution over a potentially false association. Correlation state is bounded and in-memory; it is not a durable event history or a complete process tree.
+DNS attribution works only when a captured DNS packet's full transport tuple matches a recent socket record. Short-lived or unconnected UDP sockets, NAT/interface address differences, packet loss, capture permissions, and sampling gaps can prevent correlation. Correlation state is bounded and in-memory; it is not a durable event history or a complete process tree.
 
 ## How to run Sentinel Desk
 
@@ -69,17 +67,8 @@ For a synthetic preview without starting collectors:
 .\.venv-sentinel\Scripts\python.exe -m sentinel --demo
 ```
 
-For build/package setup, live capture prerequisites, proxy behavior, headless scans, and test commands, see `SENTINEL.md` and `BUILD_WINDOWS.md`.
+See `SENTINEL.md` and `BUILD_WINDOWS.md` for live capture prerequisites, packaging, and headless workflows.
 
-## Next dependency: Phase 4 plan (not started)
+## Phase 4 plan (not started)
 
-Phase 4 should evolve local organization profiles into full organizational multi-tenancy without weakening the current tenant-keyed storage boundary:
-
-1. Define the deployment and trust model first: local desktop versus shared service, identity provider, organization membership, roles, and tenant lifecycle.
-2. Establish authenticated principals and authorization checks at each service/repository boundary; never trust a UI-selected tenant ID as authorization.
-3. Inventory and test tenant scoping for every read/write path, including settings, findings, sessions, exports, evidence, and background tasks; add adversarial cross-tenant tests.
-4. Specify retention, deletion, backup/restore, audit logging, and tenant export/import behavior before changing persistence.
-5. Design a non-destructive migration/upgrade strategy and validate it against copied databases before rollout; preserve existing local profiles and provide rollback.
-6. Only after the trust model and migration review, implement changes incrementally with documentation, focused tests, and a full regression run.
-
-No Phase 4 code or database changes have been started.
+Before full organizational multi-tenancy, define the deployment trust model, identity provider, membership and role model. Then enforce authorization at service and repository boundaries rather than trusting a UI-selected tenant. Audit all tenant-scoped paths, specify retention/deletion/export/backup requirements, and design a tested non-destructive migration strategy. Phase 4 remains unauthorized until Phase 3 results are reported and the user approves it.

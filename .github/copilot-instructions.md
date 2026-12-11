@@ -174,7 +174,7 @@ These project-specific instructions supplement the architecture and documentatio
 
 Keep the development branch history clean and logically organized. Before each implementation bundle, inspect the current branch, worktree status, and actual diff. Review added, modified, deleted, and renamed files; do not include unrelated user changes.
 
-Group files by one coherent, independently tested implementation purpose. Include its focused tests and directly related documentation in the same bundle whenever practical. Do not split one logical feature into commits that leave the branch knowingly broken or incomplete.
+For a larger change, organize work into three or four similarity-based commits where dependencies permit. Each commit must be a coherent, independently tested implementation purpose; group related code, tests, and directly related documentation together whenever practical. Do not interpret this as a target file count or split one logical feature into commits that leave the branch knowingly broken or incomplete.
 
 Before committing:
 
